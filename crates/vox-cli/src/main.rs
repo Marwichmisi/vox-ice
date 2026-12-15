@@ -46,6 +46,10 @@ enum Cmd {
     ExportSprite2d { input: PathBuf, output: PathBuf },
     /// Export the isometric sprite PNG (io_iso, 4 views).
     ExportIso { input: PathBuf, output: PathBuf },
+    /// Import an OBJ mesh by voxelization (palette PNG sidecar if present).
+    ImportObj { input: PathBuf, output: PathBuf },
+    /// Import a PNG/JPEG sprite as a flat voxel model.
+    ImportSprite { input: PathBuf, output: PathBuf },
     /// Render a deterministic preview of the first model to PNG.
     RenderPreview {
         input: PathBuf,
@@ -95,6 +99,19 @@ impl CloneWithout for vox_ice::IceDocument {
             warnings: Vec::new(),
         }
     }
+}
+
+fn write_doc(doc: &vox_core::Document, output: &Path) -> Result<()> {
+    let bytes = match ext(output).as_str() {
+        "ice" => vox_ice::write_ice(&vox_ice::IceDocument {
+            document: doc.clone(),
+            extra_sections: vec![],
+            warnings: vec![],
+        }),
+        "vox" => vox_formats::write_vox(doc),
+        other => bail!("unsupported output extension .{other} (expected .vox or .ice)"),
+    };
+    std::fs::write(output, &bytes).with_context(|| format!("writing {}", output.display()))
 }
 
 fn main() -> Result<()> {
@@ -272,6 +289,60 @@ fn main() -> Result<()> {
                 input.display(),
                 output.display(),
                 png.len()
+            );
+        }
+        Cmd::ImportObj { input, output } => {
+            let text = std::fs::read_to_string(&input)
+                .with_context(|| format!("reading {}", input.display()))?;
+            let mut palette = vox_core::Palette::default();
+            let sidecar = input.with_extension("png");
+            if let Ok(png) = std::fs::read(&sidecar) {
+                if let Ok(p) = vox_formats::palette_png::parse_palette_png(&png) {
+                    palette = p;
+                    eprintln!("warning: using palette sidecar {}", sidecar.display());
+                }
+            }
+            let model = vox_formats::obj_import::import_obj_voxelize(
+                &text,
+                &vox_formats::mesh::MeshOptions::default(),
+                &palette,
+            )
+            .context("voxelizing OBJ")?;
+            let doc = vox_core::Document {
+                palette,
+                models: vec![model],
+                ..Default::default()
+            };
+            write_doc(&doc, &output)?;
+            println!(
+                "{} -> {} ({} voxels)",
+                input.display(),
+                output.display(),
+                doc.voxel_total()
+            );
+        }
+        Cmd::ImportSprite { input, output } => {
+            let bytes =
+                std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let format = match ext(&input).as_str() {
+                "png" => image::ImageFormat::Png,
+                "jpg" | "jpeg" => image::ImageFormat::Jpeg,
+                other => bail!("unsupported sprite extension .{other} (expected .png/.jpg)"),
+            };
+            let mut palette = vox_core::Palette::default();
+            let model = vox_formats::sprite::parse_sprite(&bytes, format, &mut palette)
+                .context("importing sprite")?;
+            let doc = vox_core::Document {
+                palette,
+                models: vec![model],
+                ..Default::default()
+            };
+            write_doc(&doc, &output)?;
+            println!(
+                "{} -> {} ({} voxels)",
+                input.display(),
+                output.display(),
+                doc.voxel_total()
             );
         }
         Cmd::RenderPreview {

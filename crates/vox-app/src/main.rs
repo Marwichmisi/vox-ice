@@ -1,10 +1,38 @@
 //! Vox Ice desktop application entry point.
 //!
-//! Phase 6 will turn this into the eframe composition root
-//! (core + formats + ice + render + ui, config, autosave). Until then it
-//! reports the workspace wiring honestly instead of faking a window.
+//! Composition root: eframe window (wgpu renderer per ADR-0001) hosting
+//! the egui UI (`app.rs`), which drives `vox-core` commands, `vox-formats`
+//! and `vox-ice` through `vox-ui`-style panels. The 3D viewport currently
+//! paints with egui shapes (`viewport.rs`); the GPU meshing pass in
+//! `vox-render` replaces it without changing this composition.
 
-fn main() {
-    println!("vox-ice: application shell (Phase 6 wires eframe UI + wgpu rendering)");
-    println!("headless conversion is available now via `vox-cli`.");
+mod app;
+mod viewport;
+
+use app::VoxIceApp;
+
+fn main() -> eframe::Result {
+    // DA « Clair minéral chaud » tokens (ADR-0001, Q6): warm mineral
+    // light surfaces, terracotta accent, dark warm-brown text.
+    let options = eframe::NativeOptions::default();
+    eframe::run_native(
+        "Vox Ice",
+        options,
+        Box::new(|cc| {
+            let ctx = &cc.egui_ctx;
+            let mut visuals = egui::Visuals::light();
+            visuals.panel_fill = egui::Color32::from_rgb(244, 239, 230);
+            visuals.window_fill = egui::Color32::from_rgb(244, 239, 230);
+            visuals.extreme_bg_color = egui::Color32::from_rgb(237, 230, 218);
+            visuals.faint_bg_color = egui::Color32::from_rgb(247, 243, 236);
+            visuals.selection.bg_fill = egui::Color32::from_rgb(196, 90, 46);
+            visuals.selection.stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+            visuals.hyperlink_color = egui::Color32::from_rgb(179, 84, 30);
+            visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(234, 226, 211);
+            visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(226, 216, 198);
+            visuals.widgets.active.bg_fill = egui::Color32::from_rgb(217, 190, 150);
+            ctx.set_visuals(visuals);
+            Ok(Box::new(VoxIceApp::default()))
+        }),
+    )
 }

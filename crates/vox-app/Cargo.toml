@@ -11,3 +11,28 @@ vox-formats = { path = "../vox-formats" }
 vox-ice = { path = "../vox-ice" }
 vox-render = { path = "../vox-render" }
 vox-ui = { path = "../vox-ui" }
+# GUI stack verified via Context7 (ADR-0001): eframe 0.37 + egui.
+eframe = "0.37"
+egui = "0.37"
+
+# Linux .deb packaging (cargo-deb). The binary name exposed to users is
+# `vox-ice`; the Cargo binary target is `vox-app`, hence the rename asset.
+[package.metadata.deb]
+name = "vox-ice"
+maintainer = "Vox Ice contributors"
+copyright = "2026, Vox Ice contributors"
+license-file = ["LICENSE"]
+section = "graphics"
+priority = "optional"
+description = "8-bit voxel editor and renderer (100% Rust, .ice native format)"
+extended-description = """\
+Vox Ice is a clean-room Rust voxel editor compatible with MagicaVoxel
+projects (.vox) and renders, with its own versioned .ice container format.
+"""
+depends = "libegl1, libvulkan1 | libgl1"
+assets = [
+    ["target/release/vox-app", "usr/bin/vox-ice", "755"],
+    ["packaging/vox-ice.desktop", "usr/share/applications/vox-ice.desktop", "644"],
+    ["assets/icon-512.png", "usr/share/icons/hicolor/512x512/apps/vox-ice.png", "644"],
+    ["assets/logo.svg", "usr/share/icons/hicolor/scalable/apps/vox-ice.svg", "644"],
+]

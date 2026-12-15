@@ -11,8 +11,11 @@
 //! never silently dropped.
 
 pub mod dict;
+pub mod hdr;
 pub mod mesh;
+pub mod obj_import;
 pub mod palette_png;
+pub mod sprite;
 pub mod volumes;
 pub mod vox;
 

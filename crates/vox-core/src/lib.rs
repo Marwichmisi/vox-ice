@@ -14,7 +14,7 @@ pub mod palette;
 pub mod transform;
 pub mod xs;
 
-pub use command::{apply, Command, Journal};
+pub use command::{apply, Command, Journal, VoxelEdit};
 pub use document::{Document, RawChunk};
 pub use material::Material;
 pub use model::Model;

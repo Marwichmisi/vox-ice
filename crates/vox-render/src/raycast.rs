@@ -139,8 +139,9 @@ pub fn render_model(
                 (cam.eye, d)
             };
             let pixel = match trace(model, origin, dir) {
-                Some((index, normal)) => {
-                    let c = palette.get(index);
+                Some(hit) => {
+                    let c = palette.get(hit.index);
+                    let normal = hit.normal;
                     let ndl = dot(normal, light).max(0.0);
                     let f = opts.ambient + (1.0 - opts.ambient) * ndl;
                     let s = |v: u8| (v as f32 * f).round().clamp(0.0, 255.0) as u8;
@@ -159,8 +160,20 @@ pub fn render_model(
     }
 }
 
-/// Amanatides–Woo grid traversal. Returns (palette index, face normal).
-fn trace(model: &Model, origin: [f32; 3], dir: [f32; 3]) -> Option<(u8, [f32; 3])> {
+/// One raycast hit: occupied cell, its palette index, entry face normal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub index: u8,
+    pub cell: [i32; 3],
+    pub normal: [f32; 3],
+}
+
+/// Amanatides–Woo grid traversal returning a [`Hit`] (editor picking).
+pub fn pick_voxel(model: &Model, origin: [f32; 3], dir: [f32; 3]) -> Option<Hit> {
+    trace(model, origin, dir)
+}
+
+fn trace(model: &Model, origin: [f32; 3], dir: [f32; 3]) -> Option<Hit> {
     let size = model.size();
     let mut cell = [
         origin[0].floor() as i32,
@@ -203,7 +216,11 @@ fn trace(model: &Model, origin: [f32; 3], dir: [f32; 3]) -> Option<(u8, [f32; 3]
                     n[last_axis] = if dir[last_axis] > 0.0 { -1.0 } else { 1.0 };
                     // The very first cell has no meaningful entry axis; still
                     // shade it with the dominant axis rather than black.
-                    return Some((idx, n));
+                    return Some(Hit {
+                        index: idx,
+                        cell,
+                        normal: n,
+                    });
                 }
             }
         } else if cell[0] < -1

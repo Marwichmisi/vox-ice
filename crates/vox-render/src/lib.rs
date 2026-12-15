@@ -12,7 +12,7 @@
 
 pub mod raycast;
 
-pub use raycast::{render_model, Camera, RenderOpts, RgbaImage};
+pub use raycast::{pick_voxel, render_model, Camera, Hit, RenderOpts, RgbaImage};
 
 /// A rendered frame: row-major RGBA8 pixels.
 #[derive(Clone, Debug, PartialEq)]
