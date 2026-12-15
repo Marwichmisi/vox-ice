@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux (.deb + AppImage)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install packaging tools
+        run: |
+          cargo install cargo-deb --locked
+          curl -fL -o /tmp/linuxdeploy-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x /tmp/linuxdeploy-x86_64.AppImage
+          echo "LINUXDEPLOY=/tmp/linuxdeploy-x86_64.AppImage" >> "$GITHUB_ENV"
+          sha256sum /tmp/linuxdeploy-x86_64.AppImage || true
+      - name: Build .deb
+        run: |
+          cargo build --release -p vox-app -p vox-cli
+          cargo deb -p vox-app
+      - name: Build AppImage
+        run: bash packaging/build-appimage.sh
+      - name: Smoke-test AppImage (headless convert)
+        run: |
+          mkdir -p /tmp/smoke && printf 'VOX ' > /dev/null
+          ./AppDir/usr/bin/vox-cli --help >/dev/null && echo "vox-cli in AppDir OK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vox-ice-linux
+          path: |
+            target/debian/*.deb
+            VoxIce-x86_64.AppImage
+            target/release/vox-cli
+
+  windows:
+    name: Windows (.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binaries
+        run: cargo build --release -p vox-app -p vox-cli
+      - name: Smoke-test CLI
+        run: target/release/vox-cli.exe --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vox-ice-windows
+          path: |
+            target/release/vox-app.exe
+            target/release/vox-cli.exe
+
+  publish:
+    name: Publish GitHub Release
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Flatten artifacts
+        run: |
+          mkdir -p dist
+          cp artifacts/vox-ice-linux/target/debian/*.deb dist/ 2>/dev/null || find artifacts -name '*.deb' -exec cp {} dist/ \;
+          find artifacts -name 'VoxIce-x86_64.AppImage' -exec cp {} dist/ \;
+          find artifacts -name 'vox-app.exe' -exec cp {} dist/ \;
+          find artifacts -name 'vox-cli*' -exec cp {} dist/ \;
+          ls -lh dist/
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

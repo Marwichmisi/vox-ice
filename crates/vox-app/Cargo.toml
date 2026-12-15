@@ -21,18 +21,18 @@ egui = "0.37"
 name = "vox-ice"
 maintainer = "Vox Ice contributors"
 copyright = "2026, Vox Ice contributors"
-license-file = ["LICENSE"]
+license-file = ["../../LICENSE"]
 section = "graphics"
 priority = "optional"
-description = "8-bit voxel editor and renderer (100% Rust, .ice native format)"
 extended-description = """\
 Vox Ice is a clean-room Rust voxel editor compatible with MagicaVoxel
 projects (.vox) and renders, with its own versioned .ice container format.
 """
 depends = "libegl1, libvulkan1 | libgl1"
+# Asset paths are relative to this package directory (crates/vox-app/).
 assets = [
-    ["target/release/vox-app", "usr/bin/vox-ice", "755"],
-    ["packaging/vox-ice.desktop", "usr/share/applications/vox-ice.desktop", "644"],
-    ["assets/icon-512.png", "usr/share/icons/hicolor/512x512/apps/vox-ice.png", "644"],
-    ["assets/logo.svg", "usr/share/icons/hicolor/scalable/apps/vox-ice.svg", "644"],
+    ["../../target/release/vox-app", "usr/bin/vox-ice", "755"],
+    ["../../packaging/vox-ice.desktop", "usr/share/applications/vox-ice.desktop", "644"],
+    ["../../assets/icon-512.png", "usr/share/icons/hicolor/512x512/apps/vox-ice.png", "644"],
+    ["../../assets/logo.svg", "usr/share/icons/hicolor/scalable/apps/vox-ice.svg", "644"],
 ]
