@@ -1,0 +1,10 @@
+// xs_begin
+// arg : { var = 'm_radius' name = 'Radius' value = '1.0' range = '0.1 1.0' step = '0.05' precision = '2' }
+// xs_end
+// Vox Ice example XS shader: filled sphere in normalized volume space.
+// v is the voxel centre in volume coordinates (see vox-core::xs docs).
+float map(vec3 v) {
+	vec3 c = i_volume_size * 0.5;
+	vec3 p = (v - c) / (c * m_radius);
+	return i_color_index * step(length(p), 1.0);
+}

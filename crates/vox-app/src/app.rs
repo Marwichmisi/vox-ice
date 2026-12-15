@@ -34,6 +34,7 @@ pub struct VoxIceApp {
     mode: Mode,
     camera: OrbitCamera,
     status: String,
+    xs_path: String,
     render_tex: Option<egui::TextureHandle>,
     render_size: u32,
 }
@@ -66,6 +67,7 @@ impl Default for VoxIceApp {
             status:
                 "New 32^3 document. Right-drag orbits, wheel zooms, WASDQE pans. Left-click edits."
                     .into(),
+            xs_path: "assets/shaders/sphere.ice-xs".into(),
             render_tex: None,
             render_size: 512,
         };
@@ -145,6 +147,68 @@ impl VoxIceApp {
                 self.status = format!("saved {} ({} bytes)", path.display(), bytes.len());
             }
             Err(e) => self.status = format!("save failed: {e}"),
+        }
+    }
+
+    fn apply_replace_model(&mut self, new_model: Model, label: &str) {
+        let edits: Vec<VoxelEdit> = new_model
+            .voxels()
+            .map(|v| VoxelEdit {
+                x: v.x,
+                y: v.y,
+                z: v.z,
+                index: v.index,
+            })
+            .collect();
+        let cmd = Command::ReplaceModel {
+            model: 0,
+            size: new_model.size(),
+            voxels: edits,
+        };
+        match vox_core::apply(&mut self.doc, &mut self.journal, &cmd) {
+            Ok(_) => {
+                self.status = format!("{label} applied (revision {})", self.doc.revision);
+                self.render_tex = None;
+            }
+            Err(e) => self.status = format!("{label} refused: {e}"),
+        }
+    }
+
+    fn apply_transform(
+        &mut self,
+        label: &str,
+        f: impl FnOnce(&Model) -> Result<Model, vox_core::transform::TransformError>,
+    ) {
+        let Some(model) = self.doc.models.first() else {
+            self.status = "no model".into();
+            return;
+        };
+        match f(model) {
+            Ok(new_model) => self.apply_replace_model(new_model, label),
+            Err(e) => self.status = format!("{label} refused: {e}"),
+        }
+    }
+
+    fn execute_xs(&mut self) {
+        let src = match std::fs::read_to_string(&self.xs_path) {
+            Ok(s) => s,
+            Err(e) => {
+                self.status = format!("XS shader not readable: {e}");
+                return;
+            }
+        };
+        let Some(model) = self.doc.models.first().cloned() else {
+            self.status = "no model".into();
+            return;
+        };
+        let params = vox_core::xs::XsParams {
+            sels: vec![self.selected],
+            color_index: self.selected,
+            ..Default::default()
+        };
+        match vox_core::xs::apply_xs(&model, &self.doc.palette, &src, &params) {
+            Ok(out) => self.apply_replace_model(out, "XS shader"),
+            Err(e) => self.status = format!("XS refused: {e}"),
         }
     }
 
@@ -353,6 +417,40 @@ impl eframe::App for VoxIceApp {
                 ui.radio_value(&mut self.tool, Tool::Attach, "Attach [T]");
                 ui.radio_value(&mut self.tool, Tool::Erase, "Erase [R]");
                 ui.radio_value(&mut self.tool, Tool::Paint, "Paint [G]");
+                ui.separator();
+                ui.heading("Transform");
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Flip X").clicked() {
+                        self.apply_transform("Flip X", |m| vox_core::transform::flip(m, 0));
+                    }
+                    if ui.button("Flip Z").clicked() {
+                        self.apply_transform("Flip Z", |m| vox_core::transform::flip(m, 2));
+                    }
+                    if ui.button("Rot90 Z").clicked() {
+                        self.apply_transform("Rot90 Z", |m| vox_core::transform::rot90(m, 2, 1));
+                    }
+                    if ui.button("Scale2x").clicked() {
+                        self.apply_transform("Scale2x", vox_core::transform::scale2x);
+                    }
+                    if ui.button("Half").clicked() {
+                        self.apply_transform("Half", vox_core::transform::scale_half);
+                    }
+                    if ui.button("Dilate").clicked() {
+                        self.apply_transform("Dilate", vox_core::transform::dilate);
+                    }
+                    if ui.button("Erode").clicked() {
+                        self.apply_transform("Erode", vox_core::transform::erode);
+                    }
+                    if ui.button("Hull").clicked() {
+                        self.apply_transform("Hull", vox_core::transform::hull);
+                    }
+                });
+                ui.separator();
+                ui.heading("Voxel Shader (XS)");
+                ui.add(egui::TextEdit::singleline(&mut self.xs_path).desired_width(200.0));
+                if ui.button("Execute Shader").clicked() {
+                    self.execute_xs();
+                }
                 ui.separator();
                 ui.heading("Palette");
                 egui::Grid::new("palette_grid")
