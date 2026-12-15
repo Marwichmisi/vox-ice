@@ -11,6 +11,8 @@
 //! never silently dropped.
 
 pub mod dict;
+pub mod mesh;
+pub mod palette_png;
 pub mod vox;
 
 pub use vox::{parse_vox, write_vox, ParseReport, VoxError};

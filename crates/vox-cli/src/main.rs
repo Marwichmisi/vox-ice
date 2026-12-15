@@ -24,6 +24,18 @@ enum Cmd {
     Inspect { path: PathBuf },
     /// Convert between .vox and .ice (by extension).
     Convert { input: PathBuf, output: PathBuf },
+    /// Export OBJ (+MTL+palette PNG) next to `prefix` (e.g. `out/model`).
+    ExportObj { input: PathBuf, prefix: PathBuf },
+    /// Export ASCII PLY (voxel cubes with palette vertex colors).
+    ExportPly { input: PathBuf, output: PathBuf },
+    /// Export the document palette as a 256x1 PNG.
+    ExportPalette { input: PathBuf, output: PathBuf },
+    /// Replace the document palette from a 256x1 PNG; writes .vox/.ice.
+    ImportPalette {
+        input: PathBuf,
+        palette_png: PathBuf,
+        output: PathBuf,
+    },
 }
 
 fn ext(p: &Path) -> String {
@@ -108,6 +120,70 @@ fn main() -> Result<()> {
             println!(
                 "{} -> {} ({} bytes)",
                 input.display(),
+                output.display(),
+                out_bytes.len()
+            );
+        }
+        Cmd::ExportObj { input, prefix } => {
+            let (ice, _) = load(&input)?;
+            let name = prefix
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "model".into());
+            let (obj, mtl) = vox_formats::mesh::export_obj(
+                &ice.document,
+                &name,
+                &vox_formats::mesh::MeshOptions::default(),
+            );
+            let png = vox_formats::palette_png::palette_to_png(&ice.document.palette)
+                .context("encoding palette PNG")?;
+            std::fs::write(prefix.with_extension("obj"), obj).context("writing .obj")?;
+            std::fs::write(prefix.with_extension("mtl"), mtl).context("writing .mtl")?;
+            std::fs::write(prefix.with_extension("png"), png).context("writing palette .png")?;
+            println!("exported {}.obj/.mtl/.png", prefix.display());
+        }
+        Cmd::ExportPly { input, output } => {
+            let (ice, _) = load(&input)?;
+            let ply = vox_formats::mesh::export_ply(
+                &ice.document,
+                &vox_formats::mesh::MeshOptions::default(),
+            );
+            std::fs::write(&output, ply)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!("{} -> {} ", input.display(), output.display());
+        }
+        Cmd::ExportPalette { input, output } => {
+            let (ice, _) = load(&input)?;
+            let png = vox_formats::palette_png::palette_to_png(&ice.document.palette)
+                .context("encoding palette PNG")?;
+            std::fs::write(&output, &png)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "{} -> {} ({} bytes)",
+                input.display(),
+                output.display(),
+                png.len()
+            );
+        }
+        Cmd::ImportPalette {
+            input,
+            palette_png,
+            output,
+        } => {
+            let (mut ice, _) = load(&input)?;
+            let png_bytes = std::fs::read(&palette_png)
+                .with_context(|| format!("reading {}", palette_png.display()))?;
+            ice.document.palette = vox_formats::palette_png::parse_palette_png(&png_bytes)
+                .context("parsing palette PNG")?;
+            let out_bytes = match ext(&output).as_str() {
+                "ice" => vox_ice::write_ice(&ice),
+                "vox" => vox_formats::write_vox(&ice.document),
+                other => bail!("unsupported output extension .{other} (expected .vox or .ice)"),
+            };
+            std::fs::write(&output, &out_bytes)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "palette replaced -> {} ({} bytes)",
                 output.display(),
                 out_bytes.len()
             );

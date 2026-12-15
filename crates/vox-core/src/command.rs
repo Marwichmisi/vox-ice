@@ -22,6 +22,17 @@ pub enum Command {
     },
     /// Set the palette entry `index` (0 = transparent slot).
     SetPalette { index: u8, rgba: [u8; 4] },
+    /// Fill the inclusive axis-aligned box `min..=max` with `index`
+    /// (0 = erase the box).
+    FillBox {
+        model: usize,
+        min: [u8; 3],
+        max: [u8; 3],
+        index: u8,
+    },
+    /// Replace every voxel of palette index `from` (must be != 0) by `to`
+    /// (0 = erase them) within one model.
+    ReplaceIndex { model: usize, from: u8, to: u8 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,10 +43,19 @@ pub struct VoxelEdit {
     pub index: u8,
 }
 
+/// Hard cap on voxels touched by one command (DoS/context guard).
+pub const MAX_EDITS_PER_COMMAND: usize = 1 << 22;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyError {
     #[error("model {0} does not exist")]
     NoSuchModel(usize),
+    #[error("command would touch {0} voxels (cap {MAX_EDITS_PER_COMMAND})")]
+    TooManyEdits(usize),
+    #[error("min {min:?} must be componentwise <= max {max:?}")]
+    InvertedBox { min: [u8; 3], max: [u8; 3] },
+    #[error("ReplaceIndex source index must be != 0 (0 is empty)")]
+    ReplaceFromEmpty,
     #[error(transparent)]
     Model(#[from] ModelError),
 }
@@ -138,6 +158,53 @@ pub fn apply(
             let c = doc.palette.get(*index);
             entry.palette_before = Some((*index, [c.r, c.g, c.b, c.a]));
         }
+        Command::FillBox {
+            model, min, max, ..
+        } => {
+            if min.iter().zip(max).any(|(a, b)| a > b) {
+                return Err(ApplyError::InvertedBox {
+                    min: *min,
+                    max: *max,
+                });
+            }
+            let m = doc
+                .models
+                .get(*model)
+                .ok_or(ApplyError::NoSuchModel(*model))?;
+            // Corner checks validate the whole box (rectangular model).
+            let _ = m.get(min[0] as u32, min[1] as u32, min[2] as u32)?;
+            let _ = m.get(max[0] as u32, max[1] as u32, max[2] as u32)?;
+            let volume = (max[0] - min[0] + 1) as usize
+                * (max[1] - min[1] + 1) as usize
+                * (max[2] - min[2] + 1) as usize;
+            if volume > MAX_EDITS_PER_COMMAND {
+                return Err(ApplyError::TooManyEdits(volume));
+            }
+            for z in min[2]..=max[2] {
+                for y in min[1]..=max[1] {
+                    for x in min[0]..=max[0] {
+                        let prev = m.get(x as u32, y as u32, z as u32)?;
+                        entry.voxel_before.push((*model, x, y, z, prev));
+                    }
+                }
+            }
+        }
+        Command::ReplaceIndex { model, from, .. } => {
+            if *from == 0 {
+                return Err(ApplyError::ReplaceFromEmpty);
+            }
+            let m = doc
+                .models
+                .get(*model)
+                .ok_or(ApplyError::NoSuchModel(*model))?;
+            let hits = m.voxels().filter(|v| v.index == *from).count();
+            if hits > MAX_EDITS_PER_COMMAND {
+                return Err(ApplyError::TooManyEdits(hits));
+            }
+            for v in m.voxels().filter(|v| v.index == *from) {
+                entry.voxel_before.push((*model, v.x, v.y, v.z, v.index));
+            }
+        }
     }
     let changed = apply_inner(doc, command)?;
     doc.revision += 1;
@@ -169,6 +236,45 @@ fn apply_inner(doc: &mut Document, command: &Command) -> Result<usize, ApplyErro
             doc.palette
                 .set(*index, crate::Rgba::new(rgba[0], rgba[1], rgba[2], rgba[3]));
             Ok(1)
+        }
+        Command::FillBox {
+            model,
+            min,
+            max,
+            index,
+        } => {
+            let m = doc
+                .models
+                .get_mut(*model)
+                .ok_or(ApplyError::NoSuchModel(*model))?;
+            let mut changed = 0;
+            for z in min[2]..=max[2] {
+                for y in min[1]..=max[1] {
+                    for x in min[0]..=max[0] {
+                        if m.get(x as u32, y as u32, z as u32)? != *index {
+                            m.set(x as u32, y as u32, z as u32, *index)?;
+                            changed += 1;
+                        }
+                    }
+                }
+            }
+            Ok(changed)
+        }
+        Command::ReplaceIndex { model, from, to } => {
+            let m = doc
+                .models
+                .get_mut(*model)
+                .ok_or(ApplyError::NoSuchModel(*model))?;
+            let coords: Vec<(u8, u8, u8)> = m
+                .voxels()
+                .filter(|v| v.index == *from)
+                .map(|v| (v.x, v.y, v.z))
+                .collect();
+            let changed = if from == to { 0 } else { coords.len() };
+            for (x, y, z) in coords {
+                m.set(x as u32, y as u32, z as u32, *to)?;
+            }
+            Ok(changed)
         }
     }
 }

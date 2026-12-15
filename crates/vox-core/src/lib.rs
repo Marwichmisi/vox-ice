@@ -9,6 +9,7 @@ pub mod command;
 pub mod document;
 pub mod material;
 pub mod model;
+pub mod ops;
 pub mod palette;
 
 pub use command::{apply, Command, Journal};
