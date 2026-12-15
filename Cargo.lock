@@ -378,9 +378,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "image",
  "vox-core",
  "vox-formats",
  "vox-ice",
+ "vox-render",
 ]
 
 [[package]]

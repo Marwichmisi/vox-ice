@@ -13,5 +13,7 @@ path = "src/main.rs"
 vox-core = { path = "../vox-core" }
 vox-formats = { path = "../vox-formats" }
 vox-ice = { path = "../vox-ice" }
+vox-render = { path = "../vox-render" }
+image = { version = "0.25", default-features = false, features = ["png"] }
 anyhow.workspace = true
 clap.workspace = true

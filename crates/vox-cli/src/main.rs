@@ -46,6 +46,13 @@ enum Cmd {
     ExportSprite2d { input: PathBuf, output: PathBuf },
     /// Export the isometric sprite PNG (io_iso, 4 views).
     ExportIso { input: PathBuf, output: PathBuf },
+    /// Render a deterministic preview of the first model to PNG.
+    RenderPreview {
+        input: PathBuf,
+        output: PathBuf,
+        #[arg(long, default_value_t = 512)]
+        size: u32,
+    },
 }
 
 fn ext(p: &Path) -> String {
@@ -265,6 +272,38 @@ fn main() -> Result<()> {
                 input.display(),
                 output.display(),
                 png.len()
+            );
+        }
+        Cmd::RenderPreview {
+            input,
+            output,
+            size,
+        } => {
+            let (ice, _) = load(&input)?;
+            let model = ice
+                .document
+                .models
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("document has no models"))?;
+            let cam = vox_render::raycast::frame_camera(model, 45.0, 35.0, 50.0);
+            let frame = vox_render::render_model(
+                model,
+                &ice.document.palette,
+                &cam,
+                size,
+                size,
+                &vox_render::raycast::RenderOpts::default(),
+            );
+            let img = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba)
+                .ok_or_else(|| anyhow::anyhow!("frame buffer size mismatch"))?;
+            img.save(&output)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "{} -> {} ({}x{})",
+                input.display(),
+                output.display(),
+                frame.width,
+                frame.height
             );
         }
     }

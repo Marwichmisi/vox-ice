@@ -1,13 +1,23 @@
-//! GPU rendering for Vox Ice (Phase 5).
+//! Rendering for Vox Ice.
 //!
-//! Planned stack (ADR-0001 / audit §05): **wgpu 30** (Vulkan/Metal/DX12)
-//! with `glam` math and `bytemuck` transfers. The renderer consumes an
-//! immutable snapshot of `vox_core::Document` data — it never mutates the
-//! document and knows nothing about egui. The interactive viewport is
-//! presented to the UI through an `egui-wgpu` paint callback.
+//! Phase 5a (this wave): a deterministic CPU voxel raycaster
+//! (Amanatides–Woo DDA over the dense model grid) used for headless
+//! previews, silhouette metrics and CLI renders. No GPU, no wall-clock:
+//! identical inputs produce byte-identical images, which is what tests
+//! and future agent loops need.
 //!
-//! This crate intentionally ships no rendering yet: Phase 5 adds the
-//! sparse meshing pass, the display options (edges/grid/ground/AO…),
-//! and the optional WGSL path-tracer preview alongside the deterministic
-//! CPU tracer in `vox-core`/CLI. Keeping the crate empty-but-compiling
-//! proves the workspace boundary early without pretending to render.
+//! Phase 5b (next): wgpu interactive viewport (ADR-0001) and the CPU
+//! path tracer with the unified-material model. This crate does not
+//! mutate documents; it renders an immutable snapshot.
+
+pub mod raycast;
+
+pub use raycast::{render_model, Camera, RenderOpts, RgbaImage};
+
+/// A rendered frame: row-major RGBA8 pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
