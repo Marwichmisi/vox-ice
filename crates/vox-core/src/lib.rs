@@ -12,6 +12,7 @@ pub mod model;
 pub mod ops;
 pub mod palette;
 pub mod transform;
+pub mod xs;
 
 pub use command::{apply, Command, Journal};
 pub use document::{Document, RawChunk};
