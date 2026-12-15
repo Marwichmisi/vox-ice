@@ -1,0 +1,10 @@
+[package]
+name = "vox-ice"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Vox Ice native .ice container format (versioned, checksummed)."
+
+[dependencies]
+vox-core = { path = "../vox-core" }
+thiserror.workspace = true

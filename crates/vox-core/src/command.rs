@@ -1,0 +1,224 @@
+//! Serializable commands + undo journal.
+//!
+//! UI gestures, CLI invocations, script/MCP calls and importers all emit the
+//! same [`Command`] enum. Each applied command records its before-image so
+//! undo/redo are symmetric and `replay(empty, journal) == document` holds
+//! (MCP invariant #8, audit §04).
+
+use serde::{Deserialize, Serialize};
+
+use crate::{model::ModelError, Document};
+
+/// Every mutation of a [`Document`] is one of these (plus future variants;
+/// the enum is the versioned contract, hence `#[serde(tag)]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Command {
+    /// Absolute assignment (idempotent): set each voxel to its index,
+    /// 0 = erase. Coordinates are model-local.
+    SetVoxels {
+        model: usize,
+        voxels: Vec<VoxelEdit>,
+    },
+    /// Set the palette entry `index` (0 = transparent slot).
+    SetPalette { index: u8, rgba: [u8; 4] },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoxelEdit {
+    pub x: u8,
+    pub y: u8,
+    pub z: u8,
+    pub index: u8,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApplyError {
+    #[error("model {0} does not exist")]
+    NoSuchModel(usize),
+    #[error(transparent)]
+    Model(#[from] ModelError),
+}
+
+/// One journaled command with everything needed to undo/redo it.
+#[derive(Clone, Debug)]
+pub struct JournalEntry {
+    pub command: Command,
+    /// (model, x, y, z, previous index) for every voxel actually changed.
+    voxel_before: Vec<(usize, u8, u8, u8, u8)>,
+    palette_before: Option<(u8, [u8; 4])>,
+    pub revision_before: u64,
+}
+
+/// Undo/redo stacks. `undo()` pops the last entry and pushes it to redo.
+#[derive(Clone, Debug, Default)]
+pub struct Journal {
+    undo_stack: Vec<JournalEntry>,
+    redo_stack: Vec<JournalEntry>,
+}
+
+impl Journal {
+    pub fn undo_depth(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    /// Undo the most recent command. Returns false when nothing to undo.
+    pub fn undo(&mut self, doc: &mut Document) -> bool {
+        let Some(entry) = self.undo_stack.pop() else {
+            return false;
+        };
+        revert(doc, &entry);
+        self.redo_stack.push(entry);
+        true
+    }
+
+    /// Redo the most recently undone command.
+    pub fn redo(&mut self, doc: &mut Document) -> bool {
+        let Some(entry) = self.redo_stack.pop() else {
+            return false;
+        };
+        if apply_inner(doc, &entry.command).is_ok() {
+            self.undo_stack.push(entry);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn revert(doc: &mut Document, entry: &JournalEntry) {
+    for &(model, x, y, z, prev) in &entry.voxel_before {
+        if let Some(m) = doc.models.get_mut(model) {
+            let _ = m.set(x as u32, y as u32, z as u32, prev);
+        }
+    }
+    if let Some((index, rgba)) = entry.palette_before {
+        doc.palette
+            .set(index, crate::Rgba::new(rgba[0], rgba[1], rgba[2], rgba[3]));
+    }
+    doc.revision = entry.revision_before;
+}
+
+/// Apply `command` to `doc`, journaling its before-image in `journal`.
+/// Atomic for [`Command::SetVoxels`]: all coordinates are validated before
+/// any cell is touched. Returns the number of voxels/palette entries changed.
+pub fn apply(
+    doc: &mut Document,
+    journal: &mut Journal,
+    command: &Command,
+) -> Result<usize, ApplyError> {
+    // Validate + snapshot before-images first (atomicity).
+    let mut entry = JournalEntry {
+        command: command.clone(),
+        voxel_before: Vec::new(),
+        palette_before: None,
+        revision_before: doc.revision,
+    };
+    match command {
+        Command::SetVoxels { model, voxels } => {
+            let m = doc
+                .models
+                .get(*model)
+                .ok_or(ApplyError::NoSuchModel(*model))?;
+            for v in voxels {
+                // `get` performs the bounds check (validation phase).
+                let prev = m.get(v.x as u32, v.y as u32, v.z as u32)?;
+                entry.voxel_before.push((*model, v.x, v.y, v.z, prev));
+            }
+        }
+        Command::SetPalette { index, .. } => {
+            let c = doc.palette.get(*index);
+            entry.palette_before = Some((*index, [c.r, c.g, c.b, c.a]));
+        }
+    }
+    let changed = apply_inner(doc, command)?;
+    doc.revision += 1;
+    if changed > 0 {
+        journal.undo_stack.push(entry);
+        journal.redo_stack.clear();
+    }
+    Ok(changed)
+}
+
+fn apply_inner(doc: &mut Document, command: &Command) -> Result<usize, ApplyError> {
+    match command {
+        Command::SetVoxels { model, voxels } => {
+            let m = doc
+                .models
+                .get_mut(*model)
+                .ok_or(ApplyError::NoSuchModel(*model))?;
+            let mut changed = 0;
+            for v in voxels {
+                let cur = m.get(v.x as u32, v.y as u32, v.z as u32)?;
+                if cur != v.index {
+                    m.set(v.x as u32, v.y as u32, v.z as u32, v.index)?;
+                    changed += 1;
+                }
+            }
+            Ok(changed)
+        }
+        Command::SetPalette { index, rgba } => {
+            doc.palette
+                .set(*index, crate::Rgba::new(rgba[0], rgba[1], rgba[2], rgba[3]));
+            Ok(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Model;
+
+    #[test]
+    fn set_voxels_undo_redo_and_atomicity() {
+        let mut doc = Document::default();
+        doc.models.push(Model::new([4, 4, 4]).unwrap());
+        let mut j = Journal::default();
+        let cmd = Command::SetVoxels {
+            model: 0,
+            voxels: vec![
+                VoxelEdit {
+                    x: 1,
+                    y: 1,
+                    z: 1,
+                    index: 7,
+                },
+                VoxelEdit {
+                    x: 2,
+                    y: 2,
+                    z: 2,
+                    index: 9,
+                },
+            ],
+        };
+        assert_eq!(apply(&mut doc, &mut j, &cmd).unwrap(), 2);
+        assert_eq!(doc.voxel_total(), 2);
+        assert!(j.undo(&mut doc));
+        assert_eq!(doc.voxel_total(), 0);
+        assert!(j.redo(&mut doc));
+        assert_eq!(doc.voxel_total(), 2);
+
+        // Out-of-bounds edit must change nothing (atomic refusal).
+        let before = doc.fingerprint();
+        let bad = Command::SetVoxels {
+            model: 0,
+            voxels: vec![VoxelEdit {
+                x: 9,
+                y: 0,
+                z: 0,
+                index: 1,
+            }],
+        };
+        assert!(apply(&mut doc, &mut j, &bad).is_err());
+        assert_eq!(doc.fingerprint(), before);
+    }
+}

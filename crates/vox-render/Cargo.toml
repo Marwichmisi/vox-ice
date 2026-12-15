@@ -1,0 +1,9 @@
+[package]
+name = "vox-render"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Vox Ice GPU rendering (wgpu): sparse meshing and the interactive viewport pass."
+
+[dependencies]
+vox-core = { path = "../vox-core" }

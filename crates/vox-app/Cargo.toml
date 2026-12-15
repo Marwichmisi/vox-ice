@@ -1,0 +1,13 @@
+[package]
+name = "vox-app"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Vox Ice desktop application binary (eframe composition root)."
+
+[dependencies]
+vox-core = { path = "../vox-core" }
+vox-formats = { path = "../vox-formats" }
+vox-ice = { path = "../vox-ice" }
+vox-render = { path = "../vox-render" }
+vox-ui = { path = "../vox-ui" }

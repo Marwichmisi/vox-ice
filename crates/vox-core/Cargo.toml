@@ -1,0 +1,10 @@
+[package]
+name = "vox-core"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Vox Ice headless core: voxel document, serializable commands, undo journal."
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true

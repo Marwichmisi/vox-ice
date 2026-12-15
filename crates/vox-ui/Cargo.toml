@@ -1,0 +1,9 @@
+[package]
+name = "vox-ui"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Vox Ice user interface (egui/eframe), panels and design tokens."
+
+[dependencies]
+vox-core = { path = "../vox-core" }

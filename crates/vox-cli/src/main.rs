@@ -1,0 +1,117 @@
+//! `vox-cli` — headless Vox Ice operations.
+//!
+//! `inspect` prints a compact document summary (models, sizes, voxel
+//! counts, palette usage, warnings). `convert` rewrites a project between
+//! `.vox` and `.ice` (direction inferred from extensions), preserving
+//! unmodeled chunks verbatim. This binary is also the testable surface a
+//! future MCP server will sit on (same `vox-core` commands, no window).
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(name = "vox-cli", version, about = "Vox Ice headless CLI")]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Summarize a .vox or .ice project.
+    Inspect { path: PathBuf },
+    /// Convert between .vox and .ice (by extension).
+    Convert { input: PathBuf, output: PathBuf },
+}
+
+fn ext(p: &Path) -> String {
+    p.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+fn load(path: &Path) -> Result<(vox_ice::IceDocument, Vec<String>)> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    match ext(path).as_str() {
+        "vox" => {
+            let report = vox_formats::parse_vox(&bytes).context("parsing .vox")?;
+            Ok((
+                vox_ice::IceDocument {
+                    document: report.document,
+                    extra_sections: vec![],
+                    warnings: vec![],
+                },
+                report.warnings,
+            ))
+        }
+        "ice" => {
+            let ice = vox_ice::read_ice(&bytes).context("parsing .ice")?;
+            Ok((ice.clone_without(), ice.warnings.clone()))
+        }
+        other => bail!("unsupported input extension .{other} (expected .vox or .ice)"),
+    }
+}
+
+/// Small helper trait to move the document out of an `IceDocument` clone.
+trait CloneWithout {
+    fn clone_without(&self) -> Self;
+}
+impl CloneWithout for vox_ice::IceDocument {
+    fn clone_without(&self) -> Self {
+        vox_ice::IceDocument {
+            document: self.document.clone(),
+            extra_sections: self.extra_sections.clone(),
+            warnings: Vec::new(),
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Cmd::Inspect { path } => {
+            let (ice, warnings) = load(&path)?;
+            let doc = &ice.document;
+            println!("file: {}", path.display());
+            println!("models: {}", doc.models.len());
+            for (i, m) in doc.models.iter().enumerate() {
+                let s = m.size();
+                println!(
+                    "  model {i}: {}x{}x{} ({} voxels)",
+                    s[0],
+                    s[1],
+                    s[2],
+                    m.voxel_count()
+                );
+            }
+            println!("total voxels: {}", doc.voxel_total());
+            println!("raw chunks preserved: {}", doc.raw_chunks.len());
+            println!("revision: {}", doc.revision);
+            for w in &warnings {
+                println!("warning: {w}");
+            }
+        }
+        Cmd::Convert { input, output } => {
+            let (ice, warnings) = load(&input)?;
+            for w in &warnings {
+                eprintln!("warning: {w}");
+            }
+            let out_bytes = match ext(&output).as_str() {
+                "ice" => vox_ice::write_ice(&ice),
+                "vox" => vox_formats::write_vox(&ice.document),
+                other => bail!("unsupported output extension .{other} (expected .vox or .ice)"),
+            };
+            std::fs::write(&output, &out_bytes)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "{} -> {} ({} bytes)",
+                input.display(),
+                output.display(),
+                out_bytes.len()
+            );
+        }
+    }
+    Ok(())
+}

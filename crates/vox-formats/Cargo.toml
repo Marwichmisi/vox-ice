@@ -1,0 +1,11 @@
+[package]
+name = "vox-formats"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Vox Ice file formats: bounded readers/writers for .vox and friends."
+
+[dependencies]
+vox-core = { path = "../vox-core" }
+serde.workspace = true
+thiserror.workspace = true

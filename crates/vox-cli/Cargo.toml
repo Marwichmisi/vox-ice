@@ -1,0 +1,17 @@
+[package]
+name = "vox-cli"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Vox Ice headless CLI: inspect, convert and (later) render/script without a window."
+
+[[bin]]
+name = "vox-cli"
+path = "src/main.rs"
+
+[dependencies]
+vox-core = { path = "../vox-core" }
+vox-formats = { path = "../vox-formats" }
+vox-ice = { path = "../vox-ice" }
+anyhow.workspace = true
+clap.workspace = true
