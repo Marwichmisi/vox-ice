@@ -19,7 +19,7 @@ pub enum SpriteError {
     Model(#[from] vox_core::model::ModelError),
 }
 
-fn nearest_or_append(palette: &mut Palette, used: &mut [bool; 256], c: Rgba) -> u8 {
+pub(crate) fn nearest_or_append(palette: &mut Palette, used: &mut [bool; 256], c: Rgba) -> u8 {
     for (i, entry) in palette.entries().iter().enumerate().skip(1) {
         if *entry == c {
             used[i] = true;

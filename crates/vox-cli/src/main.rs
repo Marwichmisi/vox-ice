@@ -50,6 +50,20 @@ enum Cmd {
     ImportObj { input: PathBuf, output: PathBuf },
     /// Import a PNG/JPEG sprite as a flat voxel model.
     ImportSprite { input: PathBuf, output: PathBuf },
+    /// Import an XRAW raw volume as a vox/ice document.
+    ImportXraw { input: PathBuf, output: PathBuf },
+    /// Export the first model as XRAW.
+    ExportXraw { input: PathBuf, output: PathBuf },
+    /// Import a Qubicle Binary (.qb) file (models fused into one).
+    ImportQb { input: PathBuf, output: PathBuf },
+    /// Export the document as uncompressed QB.
+    ExportQb { input: PathBuf, output: PathBuf },
+    /// Import a Slab6 legacy .vox volume.
+    ImportSlab { input: PathBuf, output: PathBuf },
+    /// Export the first model as Slab6.
+    ExportSlab { input: PathBuf, output: PathBuf },
+    /// Export the first model as marching-cubes PLY.
+    ExportMc { input: PathBuf, output: PathBuf },
     /// Path-trace the first model to PNG (CPU, deterministic seed).
     RenderPt {
         input: PathBuf,
@@ -221,15 +235,19 @@ fn main() -> Result<()> {
         }
         Cmd::ExportPalette { input, output } => {
             let (ice, _) = load(&input)?;
-            let png = vox_formats::palette_png::palette_to_png(&ice.document.palette)
-                .context("encoding palette PNG")?;
-            std::fs::write(&output, &png)
+            let bytes: Vec<u8> = match ext(&output).as_str() {
+                "png" => vox_formats::palette_png::palette_to_png(&ice.document.palette)
+                    .context("encoding palette PNG")?,
+                "act" => vox_formats::act::palette_to_act(&ice.document.palette).to_vec(),
+                other => bail!("unsupported palette extension .{other} (expected .png or .act)"),
+            };
+            std::fs::write(&output, &bytes)
                 .with_context(|| format!("writing {}", output.display()))?;
             println!(
                 "{} -> {} ({} bytes)",
                 input.display(),
                 output.display(),
-                png.len()
+                bytes.len()
             );
         }
         Cmd::ImportPalette {
@@ -240,8 +258,11 @@ fn main() -> Result<()> {
             let (mut ice, _) = load(&input)?;
             let png_bytes = std::fs::read(&palette_png)
                 .with_context(|| format!("reading {}", palette_png.display()))?;
-            ice.document.palette = vox_formats::palette_png::parse_palette_png(&png_bytes)
-                .context("parsing palette PNG")?;
+            ice.document.palette = match ext(&palette_png).as_str() {
+                "act" => vox_formats::act::parse_act(&png_bytes).context("parsing ACT palette")?,
+                _ => vox_formats::palette_png::parse_palette_png(&png_bytes)
+                    .context("parsing palette PNG")?,
+            };
             let out_bytes = match ext(&output).as_str() {
                 "ice" => vox_ice::write_ice(&ice),
                 "vox" => vox_formats::write_vox(&ice.document),
@@ -376,6 +397,127 @@ fn main() -> Result<()> {
                 input.display(),
                 output.display(),
                 doc.voxel_total()
+            );
+        }
+        Cmd::ImportXraw { input, output } => {
+            let bytes =
+                std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let img = vox_formats::xraw::parse_xraw(&bytes).context("parsing XRAW")?;
+            for w in &img.warnings {
+                eprintln!("warning: {w}");
+            }
+            let doc = vox_core::Document {
+                palette: img.palette,
+                models: vec![img.model],
+                ..Default::default()
+            };
+            write_doc(&doc, &output)?;
+            println!(
+                "{} -> {} ({} voxels)",
+                input.display(),
+                output.display(),
+                doc.voxel_total()
+            );
+        }
+        Cmd::ExportXraw { input, output } => {
+            let (ice, _) = load(&input)?;
+            let model = ice
+                .document
+                .models
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("no models"))?;
+            let bytes = vox_formats::xraw::write_xraw(model, &ice.document.palette);
+            std::fs::write(&output, &bytes)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "{} -> {} ({} bytes, first model)",
+                input.display(),
+                output.display(),
+                bytes.len()
+            );
+        }
+        Cmd::ImportQb { input, output } => {
+            let bytes =
+                std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let img = vox_formats::qb::parse_qb(&bytes).context("parsing QB")?;
+            let doc = vox_core::Document {
+                palette: img.palette,
+                models: vec![img.model],
+                ..Default::default()
+            };
+            write_doc(&doc, &output)?;
+            println!(
+                "{} -> {} ({} voxels)",
+                input.display(),
+                output.display(),
+                doc.voxel_total()
+            );
+        }
+        Cmd::ExportQb { input, output } => {
+            let (ice, _) = load(&input)?;
+            let bytes = vox_formats::qb::write_qb(&ice.document);
+            std::fs::write(&output, &bytes)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "{} -> {} ({} bytes)",
+                input.display(),
+                output.display(),
+                bytes.len()
+            );
+        }
+        Cmd::ImportSlab { input, output } => {
+            let bytes =
+                std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let img = vox_formats::slab::parse_slab(&bytes).context("parsing Slab6")?;
+            let doc = vox_core::Document {
+                palette: img.palette,
+                models: vec![img.model],
+                ..Default::default()
+            };
+            write_doc(&doc, &output)?;
+            println!(
+                "{} -> {} ({} voxels)",
+                input.display(),
+                output.display(),
+                doc.voxel_total()
+            );
+        }
+        Cmd::ExportSlab { input, output } => {
+            let (ice, _) = load(&input)?;
+            let model = ice
+                .document
+                .models
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("no models"))?;
+            let bytes = vox_formats::slab::write_slab(model, &ice.document.palette);
+            std::fs::write(&output, &bytes)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "{} -> {} ({} bytes, first model)",
+                input.display(),
+                output.display(),
+                bytes.len()
+            );
+        }
+        Cmd::ExportMc { input, output } => {
+            let (ice, _) = load(&input)?;
+            let model = ice
+                .document
+                .models
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("no models"))?;
+            let opts = vox_formats::mesh::MeshOptions {
+                y_up: false,
+                ..Default::default()
+            };
+            let ply = vox_formats::mc::export_mc_ply(model, &ice.document.palette, &opts);
+            std::fs::write(&output, &ply)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "{} -> {} ({} bytes)",
+                input.display(),
+                output.display(),
+                ply.len()
             );
         }
         Cmd::RenderPt {

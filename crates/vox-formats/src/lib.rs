@@ -10,14 +10,20 @@
 //! [`vox_core::RawChunk`] and reported in [`ParseReport::warnings`] —
 //! never silently dropped.
 
+pub mod act;
 pub mod dict;
 pub mod hdr;
+pub mod mc;
+pub mod mc_tables;
 pub mod mesh;
 pub mod obj_import;
 pub mod palette_png;
+pub mod qb;
+pub mod slab;
 pub mod sprite;
 pub mod volumes;
 pub mod vox;
+pub mod xraw;
 
 pub use vox::{parse_vox, write_vox, ParseReport, VoxError};
 
