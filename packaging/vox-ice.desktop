@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Vox Ice
+GenericName=Voxel Editor
+Comment=8-bit voxel editor and renderer with .ice native format
+Exec=vox-ice
+Icon=vox-ice
+Terminal=false
+Categories=Graphics;3DGraphics;
+MimeType=application/x-vox-ice;model/x-magica-voxel;
+StartupWMClass=Vox Ice
+Keywords=voxel;3d;editor;magica;render;
