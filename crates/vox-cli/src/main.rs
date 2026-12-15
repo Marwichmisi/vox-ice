@@ -50,6 +50,15 @@ enum Cmd {
     ImportObj { input: PathBuf, output: PathBuf },
     /// Import a PNG/JPEG sprite as a flat voxel model.
     ImportSprite { input: PathBuf, output: PathBuf },
+    /// Path-trace the first model to PNG (CPU, deterministic seed).
+    RenderPt {
+        input: PathBuf,
+        output: PathBuf,
+        #[arg(long, default_value_t = 256)]
+        size: u32,
+        #[arg(long, default_value_t = 16)]
+        spp: u32,
+    },
     /// Render a deterministic preview of the first model to PNG.
     RenderPreview {
         input: PathBuf,
@@ -343,6 +352,45 @@ fn main() -> Result<()> {
                 input.display(),
                 output.display(),
                 doc.voxel_total()
+            );
+        }
+        Cmd::RenderPt {
+            input,
+            output,
+            size,
+            spp,
+        } => {
+            let (ice, _) = load(&input)?;
+            let model = ice
+                .document
+                .models
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("document has no models"))?;
+            let cam = vox_render::raycast::frame_camera(model, 45.0, 35.0, 50.0);
+            let opts = vox_render::PtOpts {
+                spp,
+                ..Default::default()
+            };
+            let frame = vox_render::render_path(
+                model,
+                &ice.document.palette,
+                &ice.document.materials,
+                &cam,
+                size,
+                size,
+                &opts,
+            );
+            let img = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba)
+                .ok_or_else(|| anyhow::anyhow!("frame buffer size mismatch"))?;
+            img.save(&output)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "{} -> {} ({}x{}, {} spp)",
+                input.display(),
+                output.display(),
+                frame.width,
+                frame.height,
+                spp
             );
         }
         Cmd::RenderPreview {

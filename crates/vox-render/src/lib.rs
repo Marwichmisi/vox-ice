@@ -10,8 +10,10 @@
 //! path tracer with the unified-material model. This crate does not
 //! mutate documents; it renders an immutable snapshot.
 
+pub mod pt;
 pub mod raycast;
 
+pub use pt::{render_path, PtOpts};
 pub use raycast::{pick_voxel, render_model, Camera, Hit, RenderOpts, RgbaImage};
 
 /// A rendered frame: row-major RGBA8 pixels.

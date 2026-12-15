@@ -166,6 +166,8 @@ pub struct Hit {
     pub index: u8,
     pub cell: [i32; 3],
     pub normal: [f32; 3],
+    /// Distance along the ray to the entry face.
+    pub t: f32,
 }
 
 /// Amanatides–Woo grid traversal returning a [`Hit`] (editor picking).
@@ -208,6 +210,7 @@ fn trace(model: &Model, origin: [f32; 3], dir: [f32; 3]) -> Option<Hit> {
     };
     // Check the starting cell, then step.
     let mut last_axis = 2usize;
+    let mut cur_t = 0.0f32;
     for _ in 0..(size[0] + size[1] + size[2]) as usize * 3 + 8 {
         if inside(cell) {
             if let Ok(idx) = model.get(cell[0] as u32, cell[1] as u32, cell[2] as u32) {
@@ -220,6 +223,7 @@ fn trace(model: &Model, origin: [f32; 3], dir: [f32; 3]) -> Option<Hit> {
                         index: idx,
                         cell,
                         normal: n,
+                        t: cur_t,
                     });
                 }
             }
@@ -248,6 +252,7 @@ fn trace(model: &Model, origin: [f32; 3], dir: [f32; 3]) -> Option<Hit> {
         if !t_max[axis].is_finite() {
             return None;
         }
+        cur_t = t_max[axis];
         cell[axis] += step[axis];
         t_max[axis] += t_delta[axis];
         last_axis = axis;
