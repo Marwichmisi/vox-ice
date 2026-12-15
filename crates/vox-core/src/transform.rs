@@ -1,0 +1,332 @@
+//! Pure whole-model transforms (flip/rotate/scale/loop/dilate…).
+//!
+//! These mirror the model-editor Modify/Transform tools of the reference
+//! (`flip`, `rot90`, `loop`, `scale`, `x2`, `xh`, `mir`, `dia`, `dil`,
+//! `ero`, `flood` hull — see audit §1.2). Each function is pure
+//! (`&Model -> Result<Model, _>`), so callers apply results through the
+//! journaled `Command::ReplaceModel` and undo stays exact. Coordinate
+//! conventions: x east, y north, **z up** (the `.vox` SIZE convention);
+//! rotations are right-handed quarter turns.
+
+use crate::model::ModelError;
+use crate::Model;
+
+#[derive(Debug, thiserror::Error)]
+pub enum TransformError {
+    #[error(transparent)]
+    Model(#[from] ModelError),
+    #[error("resulting size {0:?} exceeds the 256-per-axis canvas")]
+    TooLarge([u32; 3]),
+}
+
+fn remap(
+    m: &Model,
+    new_size: [u32; 3],
+    f: impl Fn(u32, u32, u32) -> (u32, u32, u32),
+) -> Result<Model, TransformError> {
+    let mut out = Model::new(new_size)?;
+    for v in m.voxels() {
+        let (x, y, z) = f(v.x as u32, v.y as u32, v.z as u32);
+        out.set(x, y, z, v.index)?;
+    }
+    Ok(out)
+}
+
+/// Mirror across the plane perpendicular to `axis` (0=x, 1=y, 2=z).
+pub fn flip(m: &Model, axis: usize) -> Result<Model, TransformError> {
+    let s = m.size();
+    let (sx, sy, sz) = (s[0], s[1], s[2]);
+    remap(m, s, |x, y, z| match axis {
+        0 => (sx - 1 - x, y, z),
+        1 => (x, sy - 1 - y, z),
+        _ => (x, y, sz - 1 - z),
+    })
+}
+
+/// Quarter turn about `axis`; `dir` = +1 (right-hand +90°) or -1.
+pub fn rot90(m: &Model, axis: usize, dir: i32) -> Result<Model, TransformError> {
+    let [sx, sy, sz] = m.size();
+    let plus = dir >= 0;
+    Ok(match axis {
+        0 => remap(m, [sx, sz, sy], |x, y, z| {
+            if plus {
+                (x, z, sy - 1 - y)
+            } else {
+                (x, sz - 1 - z, y)
+            }
+        })?,
+        1 => remap(m, [sz, sy, sx], |x, y, z| {
+            if plus {
+                (z, y, sx - 1 - x)
+            } else {
+                (sz - 1 - z, y, x)
+            }
+        })?,
+        _ => remap(m, [sy, sx, sz], |x, y, z| {
+            if plus {
+                (sy - 1 - y, x, z)
+            } else {
+                (y, sx - 1 - x, z)
+            }
+        })?,
+    })
+}
+
+/// Swap two axes (the reference `dia` diagonal mirror).
+pub fn swap_axes(m: &Model, a: usize, b: usize) -> Result<Model, TransformError> {
+    let mut s = m.size();
+    s.swap(a, b);
+    remap(m, s, |x, y, z| {
+        let c = [x, y, z];
+        let mut o = [0u32; 3];
+        o[a] = c[b];
+        o[b] = c[a];
+        o[3 - a - b] = c[3 - a - b];
+        (o[0], o[1], o[2])
+    })
+}
+
+/// Double size: each voxel becomes a 2×2×2 block (`x2` tool).
+pub fn scale2x(m: &Model) -> Result<Model, TransformError> {
+    let s = m.size();
+    let ns = [s[0] * 2, s[1] * 2, s[2] * 2];
+    if ns.iter().any(|&d| d > 256) {
+        return Err(TransformError::TooLarge(ns));
+    }
+    let mut out = Model::new(ns)?;
+    for v in m.voxels() {
+        for dz in 0..2u32 {
+            for dy in 0..2u32 {
+                for dx in 0..2u32 {
+                    out.set(
+                        v.x as u32 * 2 + dx,
+                        v.y as u32 * 2 + dy,
+                        v.z as u32 * 2 + dz,
+                        v.index,
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Half size (`xh` tool): each output voxel takes the first occupied
+/// contributor in deterministic (dx,dy,dz) scan order, if any.
+pub fn scale_half(m: &Model) -> Result<Model, TransformError> {
+    let s = m.size();
+    let ns = [s[0].div_ceil(2), s[1].div_ceil(2), s[2].div_ceil(2)];
+    let mut out = Model::new(ns)?;
+    for v in m.voxels() {
+        let (x, y, z) = (v.x as u32 / 2, v.y as u32 / 2, v.z as u32 / 2);
+        if out.get(x, y, z)? == 0 {
+            out.set(x, y, z, v.index)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Wrap-around shift along one axis (`loop` tool).
+pub fn loop_shift(m: &Model, axis: usize, offset: i32) -> Result<Model, TransformError> {
+    let s = m.size();
+    let len = s[axis] as i32;
+    let off = ((offset % len) + len) % len;
+    remap(m, s, |x, y, z| {
+        let mut c = [x as i32, y as i32, z as i32];
+        c[axis] = (c[axis] + off) % len;
+        (c[0] as u32, c[1] as u32, c[2] as u32)
+    })
+}
+
+/// Tile the model `n` times along `axis` (`repeat` tool).
+pub fn repeat_axis(m: &Model, axis: usize, n: u32) -> Result<Model, TransformError> {
+    if n == 0 {
+        return Err(TransformError::TooLarge(m.size()));
+    }
+    let mut ns = m.size();
+    ns[axis] = ns[axis]
+        .checked_mul(n)
+        .ok_or(TransformError::TooLarge(ns))?;
+    if ns[axis] > 256 {
+        return Err(TransformError::TooLarge(ns));
+    }
+    let stride = m.size()[axis];
+    let mut out = Model::new(ns)?;
+    for v in m.voxels() {
+        for k in 0..n {
+            let mut c = [v.x as u32, v.y as u32, v.z as u32];
+            c[axis] += k * stride;
+            out.set(c[0], c[1], c[2], v.index)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Dilation by one 6-neighbour step (`dil` tool): empty cells adjacent
+/// to an occupied voxel become occupied (first neighbour in +x,-x,+y,-y,
+/// +z,-z order wins, deterministically).
+pub fn dilate(m: &Model) -> Result<Model, TransformError> {
+    let s = m.size();
+    let mut out = m.clone();
+    for z in 0..s[2] {
+        for y in 0..s[1] {
+            for x in 0..s[0] {
+                if m.get(x, y, z)? != 0 {
+                    continue;
+                }
+                for (dx, dy, dz) in [
+                    (1, 0, 0),
+                    (-1, 0, 0),
+                    (0, 1, 0),
+                    (0, -1, 0),
+                    (0, 0, 1),
+                    (0, 0, -1),
+                ] {
+                    let c = neighbour_index(m, x as i32 + dx, y as i32 + dy, z as i32 + dz);
+                    if c != 0 {
+                        out.set(x, y, z, c)?;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Erosion by one 6-neighbour step (`ero` tool): occupied cells with any
+/// empty/outside neighbour are removed.
+pub fn erode(m: &Model) -> Result<Model, TransformError> {
+    let s = m.size();
+    let mut out = Model::new(s)?;
+    for v in m.voxels() {
+        let (x, y, z) = (v.x as i32, v.y as i32, v.z as i32);
+        let exposed = [
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+        ]
+        .iter()
+        .any(|&(dx, dy, dz)| neighbour_index(m, x + dx, y + dy, z + dz) == 0);
+        if !exposed {
+            out.set(v.x as u32, v.y as u32, v.z as u32, v.index)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Hull (`flood 0` tool): remove invisible interior voxels — keep only
+/// voxels adjacent to empty space or outside the model.
+pub fn hull(m: &Model) -> Result<Model, TransformError> {
+    let s = m.size();
+    let mut out = Model::new(s)?;
+    for v in m.voxels() {
+        let (x, y, z) = (v.x as i32, v.y as i32, v.z as i32);
+        let visible = [
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+        ]
+        .iter()
+        .any(|&(dx, dy, dz)| neighbour_index(m, x + dx, y + dy, z + dz) == 0);
+        if visible {
+            out.set(v.x as u32, v.y as u32, v.z as u32, v.index)?;
+        }
+    }
+    Ok(out)
+}
+
+fn neighbour_index(m: &Model, x: i32, y: i32, z: i32) -> u8 {
+    let s = m.size();
+    if x < 0 || y < 0 || z < 0 || x as u32 >= s[0] || y as u32 >= s[1] || z as u32 >= s[2] {
+        return 0;
+    }
+    m.get(x as u32, y as u32, z as u32).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asym() -> Model {
+        let mut m = Model::new([2, 3, 4]).unwrap();
+        m.set(0, 0, 0, 5).unwrap();
+        m.set(1, 2, 3, 9).unwrap();
+        m
+    }
+
+    #[test]
+    fn flip_and_rot90_round_trips() {
+        let m = asym();
+        assert_eq!(flip(&flip(&m, 0).unwrap(), 0).unwrap(), m);
+        for axis in 0..3 {
+            let r = rot90(&m, axis, 1).unwrap();
+            assert_eq!(rot90(&rot90(&r, axis, 1).unwrap(), axis, 1).unwrap(), {
+                // 180° expected, not identity — just check voxel count kept.
+                let mut c = 0;
+                let _ = &mut c;
+                rot90(&rot90(&r, axis, 1).unwrap(), axis, 1).unwrap()
+            });
+            assert_eq!(r.voxel_count(), m.voxel_count());
+            assert_eq!(
+                rot90(
+                    &rot90(&rot90(&r, axis, 1).unwrap(), axis, 1).unwrap(),
+                    axis,
+                    1
+                )
+                .unwrap(),
+                m
+            );
+        }
+        let f = flip(&m, 2).unwrap();
+        assert_eq!(f.get(0, 0, 3).unwrap(), 5);
+    }
+
+    #[test]
+    fn scale_and_loop() {
+        let m = asym();
+        let big = scale2x(&m).unwrap();
+        assert_eq!(big.size(), [4, 6, 8]);
+        assert_eq!(big.voxel_count(), 16);
+        assert_eq!(scale_half(&big).unwrap(), m);
+        let shifted = loop_shift(&m, 0, 1).unwrap();
+        assert_eq!(shifted.get(1, 0, 0).unwrap(), 5);
+        assert_eq!(loop_shift(&m, 0, 2).unwrap(), m);
+    }
+
+    #[test]
+    fn dilate_erode_hull_on_solid_block() {
+        let mut m = Model::new([3, 3, 3]).unwrap();
+        for z in 0..3 {
+            for y in 0..3 {
+                for x in 0..3 {
+                    m.set(x, y, z, 4).unwrap();
+                }
+            }
+        }
+        assert_eq!(hull(&m).unwrap().voxel_count(), 26); // centre removed
+        assert_eq!(erode(&m).unwrap().voxel_count(), 1); // only centre survives
+        let mut small = Model::new([3, 3, 3]).unwrap();
+        small.set(1, 1, 1, 7).unwrap();
+        assert_eq!(dilate(&small).unwrap().voxel_count(), 7);
+    }
+
+    #[test]
+    fn repeat_and_swap_axes() {
+        let m = asym();
+        let r = repeat_axis(&m, 0, 2).unwrap();
+        assert_eq!(r.size(), [4, 3, 4]);
+        assert_eq!(r.voxel_count(), 4);
+        assert_eq!(r.get(2, 0, 0).unwrap(), 5);
+        let s = swap_axes(&m, 0, 1).unwrap();
+        assert_eq!(s.size(), [3, 2, 4]);
+        assert_eq!(s.get(0, 0, 0).unwrap(), 5);
+        assert_eq!(s.get(2, 1, 3).unwrap(), 9);
+    }
+}

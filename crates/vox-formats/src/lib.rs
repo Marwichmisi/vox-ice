@@ -13,6 +13,7 @@
 pub mod dict;
 pub mod mesh;
 pub mod palette_png;
+pub mod volumes;
 pub mod vox;
 
 pub use vox::{parse_vox, write_vox, ParseReport, VoxError};

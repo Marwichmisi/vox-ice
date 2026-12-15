@@ -35,7 +35,7 @@ impl Default for MeshOptions {
     }
 }
 
-fn map_point(p: [i32; 3], y_up: bool) -> [i32; 3] {
+pub(crate) fn map_point(p: [i32; 3], y_up: bool) -> [i32; 3] {
     let [x, y, z] = p;
     if y_up {
         [x, z, -y]
@@ -55,7 +55,7 @@ fn fmt_coord(p: [i32; 3], y_up: bool, scale: f32) -> (f32, f32, f32) {
 
 /// The six faces of a unit cube at integer corner offsets, CCW from outside.
 /// Each face: (neighbour delta, 4 corner offsets in winding order).
-const FACES: [([i32; 3], [[i32; 3]; 4]); 6] = [
+pub(crate) const FACES: [([i32; 3], [[i32; 3]; 4]); 6] = [
     ([0, 0, 1], [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]),
     ([0, 0, -1], [[0, 1, 0], [1, 1, 0], [1, 0, 0], [0, 0, 0]]),
     ([1, 0, 0], [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]]),

@@ -36,6 +36,16 @@ enum Cmd {
         palette_png: PathBuf,
         output: PathBuf,
     },
+    /// Export a point-cloud PLY (io_point).
+    ExportPoints { input: PathBuf, output: PathBuf },
+    /// Export separated-cubes OBJ (+MTL+PNG) next to `prefix` (io_cube).
+    ExportCubes { input: PathBuf, prefix: PathBuf },
+    /// Export the slice-stack PNG (o slice).
+    ExportSlice { input: PathBuf, output: PathBuf },
+    /// Export the 2D front sprite PNG (io_2d, 16px voxels).
+    ExportSprite2d { input: PathBuf, output: PathBuf },
+    /// Export the isometric sprite PNG (io_iso, 4 views).
+    ExportIso { input: PathBuf, output: PathBuf },
 }
 
 fn ext(p: &Path) -> String {
@@ -186,6 +196,75 @@ fn main() -> Result<()> {
                 "palette replaced -> {} ({} bytes)",
                 output.display(),
                 out_bytes.len()
+            );
+        }
+        Cmd::ExportPoints { input, output } => {
+            let (ice, _) = load(&input)?;
+            let ply = vox_formats::volumes::export_points_ply(
+                &ice.document,
+                &vox_formats::mesh::MeshOptions::default(),
+                [0.0; 3],
+            );
+            std::fs::write(&output, ply)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!("{} -> {}", input.display(), output.display());
+        }
+        Cmd::ExportCubes { input, prefix } => {
+            let (ice, _) = load(&input)?;
+            let name = prefix
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "model".into());
+            let (obj, mtl) = vox_formats::volumes::export_cubes_obj(
+                &ice.document,
+                &name,
+                0.1,
+                &vox_formats::mesh::MeshOptions::default(),
+            );
+            let png = vox_formats::palette_png::palette_to_png(&ice.document.palette)
+                .context("encoding palette PNG")?;
+            std::fs::write(prefix.with_extension("obj"), obj).context("writing .obj")?;
+            std::fs::write(prefix.with_extension("mtl"), mtl).context("writing .mtl")?;
+            std::fs::write(prefix.with_extension("png"), png).context("writing palette .png")?;
+            println!("exported {}.obj/.mtl/.png", prefix.display());
+        }
+        Cmd::ExportSlice { input, output } => {
+            let (ice, _) = load(&input)?;
+            let png =
+                vox_formats::volumes::export_slice_png(&ice.document).context("slice export")?;
+            std::fs::write(&output, &png)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "{} -> {} ({} bytes)",
+                input.display(),
+                output.display(),
+                png.len()
+            );
+        }
+        Cmd::ExportSprite2d { input, output } => {
+            let (ice, _) = load(&input)?;
+            let png = vox_formats::volumes::export_sprite_2d_png(&ice.document, 16, true, false)
+                .context("2d sprite export")?;
+            std::fs::write(&output, &png)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "{} -> {} ({} bytes)",
+                input.display(),
+                output.display(),
+                png.len()
+            );
+        }
+        Cmd::ExportIso { input, output } => {
+            let (ice, _) = load(&input)?;
+            let png = vox_formats::volumes::export_iso_png(&ice.document, 2, 4, 4)
+                .context("iso export")?;
+            std::fs::write(&output, &png)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!(
+                "{} -> {} ({} bytes)",
+                input.display(),
+                output.display(),
+                png.len()
             );
         }
     }

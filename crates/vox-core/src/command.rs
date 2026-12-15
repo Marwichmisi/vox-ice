@@ -22,6 +22,13 @@ pub enum Command {
     },
     /// Set the palette entry `index` (0 = transparent slot).
     SetPalette { index: u8, rgba: [u8; 4] },
+    /// Replace a whole model (size + sparse voxels) — the journaled form
+    /// of the pure transforms in [`crate::transform`].
+    ReplaceModel {
+        model: usize,
+        size: [u32; 3],
+        voxels: Vec<VoxelEdit>,
+    },
     /// Fill the inclusive axis-aligned box `min..=max` with `index`
     /// (0 = erase the box).
     FillBox {
@@ -67,6 +74,9 @@ pub struct JournalEntry {
     /// (model, x, y, z, previous index) for every voxel actually changed.
     voxel_before: Vec<(usize, u8, u8, u8, u8)>,
     palette_before: Option<(u8, [u8; 4])>,
+    /// Whole-model before-image for `ReplaceModel` (bounded by the
+    /// 256^3 canvas cap enforced at apply time).
+    model_before: Option<(usize, crate::Model)>,
     pub revision_before: u64,
 }
 
@@ -115,6 +125,13 @@ impl Journal {
 }
 
 fn revert(doc: &mut Document, entry: &JournalEntry) {
+    if let Some((idx, old)) = &entry.model_before {
+        if let Some(slot) = doc.models.get_mut(*idx) {
+            *slot = old.clone();
+        }
+        doc.revision = entry.revision_before;
+        return;
+    }
     for &(model, x, y, z, prev) in &entry.voxel_before {
         if let Some(m) = doc.models.get_mut(model) {
             let _ = m.set(x as u32, y as u32, z as u32, prev);
@@ -140,6 +157,7 @@ pub fn apply(
         command: command.clone(),
         voxel_before: Vec::new(),
         palette_before: None,
+        model_before: None,
         revision_before: doc.revision,
     };
     match command {
@@ -153,6 +171,27 @@ pub fn apply(
                 let prev = m.get(v.x as u32, v.y as u32, v.z as u32)?;
                 entry.voxel_before.push((*model, v.x, v.y, v.z, prev));
             }
+        }
+        Command::ReplaceModel {
+            model,
+            size,
+            voxels,
+        } => {
+            let old = doc
+                .models
+                .get(*model)
+                .ok_or(ApplyError::NoSuchModel(*model))?
+                .clone();
+            if voxels.len() > MAX_EDITS_PER_COMMAND {
+                return Err(ApplyError::TooManyEdits(voxels.len()));
+            }
+            // Build the replacement fully first: any error here leaves the
+            // document untouched (atomicity).
+            let mut fresh = crate::Model::new(*size)?;
+            for v in voxels {
+                fresh.set(v.x as u32, v.y as u32, v.z as u32, v.index)?;
+            }
+            entry.model_before = Some((*model, old));
         }
         Command::SetPalette { index, .. } => {
             let c = doc.palette.get(*index);
@@ -230,6 +269,23 @@ fn apply_inner(doc: &mut Document, command: &Command) -> Result<usize, ApplyErro
                     changed += 1;
                 }
             }
+            Ok(changed)
+        }
+        Command::ReplaceModel {
+            model,
+            size,
+            voxels,
+        } => {
+            let slot = doc
+                .models
+                .get_mut(*model)
+                .ok_or(ApplyError::NoSuchModel(*model))?;
+            let mut fresh = crate::Model::new(*size)?;
+            for v in voxels {
+                fresh.set(v.x as u32, v.y as u32, v.z as u32, v.index)?;
+            }
+            let changed = if fresh == *slot { 0 } else { 1 };
+            *slot = fresh;
             Ok(changed)
         }
         Command::SetPalette { index, rgba } => {
@@ -326,5 +382,45 @@ mod tests {
         };
         assert!(apply(&mut doc, &mut j, &bad).is_err());
         assert_eq!(doc.fingerprint(), before);
+    }
+
+    #[test]
+    fn replace_model_undo_redo_and_fillbox() {
+        let mut doc = Document::default();
+        doc.models.push(Model::new([2, 2, 2]).unwrap());
+        let mut j = Journal::default();
+        let fill = Command::FillBox {
+            model: 0,
+            min: [0, 0, 0],
+            max: [1, 1, 1],
+            index: 4,
+        };
+        assert_eq!(apply(&mut doc, &mut j, &fill).unwrap(), 8);
+        let flipped = crate::transform::flip(&doc.models[0], 0).unwrap();
+        let edits: Vec<VoxelEdit> = flipped
+            .voxels()
+            .map(|v| VoxelEdit {
+                x: v.x,
+                y: v.y,
+                z: v.z,
+                index: v.index,
+            })
+            .collect();
+        let cmd = Command::ReplaceModel {
+            model: 0,
+            size: [2, 2, 2],
+            voxels: edits,
+        };
+        // Flipping a full cube is a no-op content-wise: no journal entry.
+        assert_eq!(apply(&mut doc, &mut j, &cmd).unwrap(), 0);
+        let clear = Command::ReplaceModel {
+            model: 0,
+            size: [2, 2, 2],
+            voxels: vec![],
+        };
+        assert_eq!(apply(&mut doc, &mut j, &clear).unwrap(), 1);
+        assert_eq!(doc.voxel_total(), 0);
+        assert!(j.undo(&mut doc));
+        assert_eq!(doc.voxel_total(), 8);
     }
 }
