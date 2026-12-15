@@ -11,6 +11,7 @@ pub mod material;
 pub mod model;
 pub mod ops;
 pub mod palette;
+pub mod scene;
 pub mod transform;
 pub mod xs;
 

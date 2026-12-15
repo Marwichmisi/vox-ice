@@ -143,6 +143,30 @@ fn main() -> Result<()> {
             }
             println!("total voxels: {}", doc.voxel_total());
             println!("raw chunks preserved: {}", doc.raw_chunks.len());
+            match vox_core::scene::parse_scene(&doc.raw_chunks) {
+                Ok(g) => {
+                    println!(
+                        "scene: {} nodes, {} layers, root {:?}",
+                        g.nodes.len(),
+                        g.layers.len(),
+                        g.root_id()
+                    );
+                    for n in &g.nodes {
+                        match n {
+                            vox_core::scene::Node::Shape { id, models, .. } => {
+                                println!("  shape {id}: {} model(s)", models.len());
+                            }
+                            vox_core::scene::Node::Transform { id, frames, .. } => {
+                                println!("  transform {id}: {} frame(s)", frames.len());
+                            }
+                            vox_core::scene::Node::Group { id, children, .. } => {
+                                println!("  group {id}: {} children", children.len());
+                            }
+                        }
+                    }
+                }
+                Err(e) => println!("scene parse failed: {e}"),
+            }
             println!("revision: {}", doc.revision);
             for w in &warnings {
                 println!("warning: {w}");
