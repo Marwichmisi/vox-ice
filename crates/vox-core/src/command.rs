@@ -31,6 +31,8 @@ pub enum Command {
     },
     /// Append a new empty model of `size` (world-editor "New Object").
     AddModel { size: [u32; 3] },
+    /// Remove model `index` (animation frame deletion, object delete).
+    RemoveModel { index: usize },
     /// Replace the typed scene graph (nodes + layers); raw chunks are
     /// rebuilt from it, non-scene chunks preserved.
     ReplaceScene { graph: crate::scene::SceneGraph },
@@ -99,6 +101,7 @@ pub struct JournalEntry {
     scene_before: Option<Vec<crate::RawChunk>>,
     /// Model index appended by `AddModel` (undo removes it).
     added_model: Option<usize>,
+    removed_model: Option<(usize, crate::Model)>,
     material_before: Option<(usize, crate::Material)>,
     notes_before: Option<Vec<String>>,
     pub revision_before: u64,
@@ -166,6 +169,12 @@ fn revert(doc: &mut Document, entry: &JournalEntry) {
         doc.revision = entry.revision_before;
         return;
     }
+    if let Some((idx, old)) = &entry.removed_model {
+        let at = (*idx).min(doc.models.len());
+        doc.models.insert(at, old.clone());
+        doc.revision = entry.revision_before;
+        return;
+    }
     if let Some(idx) = entry.added_model {
         if idx < doc.models.len() {
             doc.models.remove(idx);
@@ -210,6 +219,7 @@ pub fn apply(
         added_model: None,
         material_before: None,
         notes_before: None,
+        removed_model: None,
         revision_before: doc.revision,
     };
     match command {
@@ -248,6 +258,14 @@ pub fn apply(
         Command::AddModel { size } => {
             let _ = crate::Model::new(*size)?;
             entry.added_model = Some(doc.models.len());
+        }
+        Command::RemoveModel { index } => {
+            let old = doc
+                .models
+                .get(*index)
+                .ok_or(ApplyError::NoSuchModel(*index))?
+                .clone();
+            entry.removed_model = Some((*index, old));
         }
         Command::ReplaceScene { graph } => {
             let mut seen = std::collections::HashSet::new();
@@ -368,6 +386,13 @@ fn apply_inner(doc: &mut Document, command: &Command) -> Result<usize, ApplyErro
         }
         Command::AddModel { size } => {
             doc.models.push(crate::Model::new(*size)?);
+            Ok(1)
+        }
+        Command::RemoveModel { index } => {
+            if *index >= doc.models.len() {
+                return Err(ApplyError::NoSuchModel(*index));
+            }
+            doc.models.remove(*index);
             Ok(1)
         }
         Command::ReplaceScene { graph } => {

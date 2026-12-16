@@ -11,6 +11,8 @@ use vox_core::{Command, Document, Journal, Model, Rgba, VoxelEdit};
 
 use crate::viewport::{basis, paint_scene, ray_for_pointer, OrbitCamera};
 
+mod console;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
     Attach,
@@ -50,10 +52,19 @@ pub struct VoxIceApp {
     pending: Option<[u32; 3]>,
     brush_size: u32,
     selection: std::collections::HashSet<(u8, u8, u8)>,
+    selection_model: usize,
     cam_slots: [Option<OrbitCamera>; 10],
     cam_slot: usize,
     anim_frame: usize,
     anim_playing: bool,
+    world_mode: bool,
+    selected_layer: i32,
+    layer_name_buf: String,
+    console_visible: bool,
+    console_focus_next: bool,
+    console_text: String,
+    console_history: Vec<String>,
+    clipboard: Vec<VoxelEdit>,
     last_anim: Option<std::time::Instant>,
     synced_selected: u8,
     picker_color: Color32,
@@ -100,10 +111,19 @@ impl Default for VoxIceApp {
             pending: None,
             brush_size: 2,
             selection: std::collections::HashSet::new(),
+            selection_model: 0,
             cam_slots: [None; 10],
             cam_slot: 0,
             anim_frame: 0,
             anim_playing: false,
+            world_mode: false,
+            selected_layer: 0,
+            layer_name_buf: String::new(),
+            console_visible: false,
+            console_focus_next: false,
+            console_text: String::new(),
+            console_history: Vec::new(),
+            clipboard: Vec::new(),
             last_anim: None,
             synced_selected: 0,
             picker_color: Color32::from_rgb(214, 90, 46),
@@ -223,14 +243,7 @@ impl VoxIceApp {
         label: &str,
         f: impl FnOnce(&Model) -> Result<Model, vox_core::transform::TransformError>,
     ) {
-        let Some(model) = self.doc.models.first() else {
-            self.status = "no model".into();
-            return;
-        };
-        match f(model) {
-            Ok(new_model) => self.apply_replace_model(new_model, label),
-            Err(e) => self.status = format!("{label} refused: {e}"),
-        }
+        self.apply_transform_on(0, label, f);
     }
 
     fn execute_xs(&mut self) {
@@ -388,14 +401,49 @@ impl VoxIceApp {
     }
 
     fn pick_and_apply(&mut self, rect: egui::Rect, pointer: egui::Pos2) {
-        let Some(model) = self.doc.models.first() else {
+        if self.doc.models.is_empty() {
             return;
+        }
+        let graph = vox_core::scene::parse_scene(&self.doc.raw_chunks).ok();
+        let has_scene = graph.as_ref().map(|g| !g.nodes.is_empty()).unwrap_or(false);
+        let cam = if has_scene {
+            crate::viewport::scene_basis(&self.camera, rect, &self.doc, graph.as_ref().unwrap())
+        } else {
+            basis(&self.camera, &self.doc.models[0], rect)
         };
-        let cam = basis(&self.camera, model, rect);
         let (origin, dir) = ray_for_pointer(&cam, rect, pointer);
-        let Some(hit) = vox_render::pick_voxel(model, origin, dir) else {
-            return;
+        let anim_count = graph
+            .as_ref()
+            .map(|g| vox_core::world::animation_models(g).len())
+            .unwrap_or(0);
+        let frame_arg = (anim_count > 0).then_some(self.anim_frame as i32);
+        let (midx, hit) = if has_scene {
+            let Some(sh) = crate::viewport::pick_scene(
+                &self.doc,
+                graph.as_ref().unwrap(),
+                origin,
+                dir,
+                frame_arg,
+            ) else {
+                return;
+            };
+            if self.world_mode {
+                self.selected_node = Some(sh.transform_id);
+                self.status = format!(
+                    "world: selected transform {} (shape {}, model {})",
+                    sh.transform_id, sh.shape_id, sh.model_id
+                );
+                return;
+            }
+            (sh.model_id, sh.local)
+        } else {
+            let Some(h) = vox_render::pick_voxel(&self.doc.models[0], origin, dir) else {
+                return;
+            };
+            (0usize, h)
         };
+        let model_owned = self.doc.models[midx].clone();
+        let model = &model_owned;
         let cell = [hit.cell[0] as u32, hit.cell[1] as u32, hit.cell[2] as u32];
         let paint_index = if self.tool == Tool::Erase {
             0
@@ -422,7 +470,7 @@ impl VoxIceApp {
                             a[2].max(cell[2]) as u8,
                         ];
                         let cmd = Command::FillBox {
-                            model: 0,
+                            model: midx,
                             min: mn,
                             max: mx,
                             index: paint_index,
@@ -453,7 +501,7 @@ impl VoxIceApp {
                     true,
                     model.size(),
                 );
-                self.apply_edit(0, edits);
+                self.apply_edit(midx, edits);
                 return;
             }
             BrushMode::GeoLine => {
@@ -464,7 +512,7 @@ impl VoxIceApp {
                     }
                     Some(a) => {
                         let edits = vox_core::ops::line_edits(a, cell, paint_index, model.size());
-                        self.apply_edit(0, edits);
+                        self.apply_edit(midx, edits);
                     }
                 }
                 return;
@@ -486,11 +534,12 @@ impl VoxIceApp {
                     paint_index,
                     model.size(),
                 );
-                self.apply_edit(0, edits);
+                self.apply_edit(midx, edits);
                 return;
             }
             BrushMode::Select => {
                 let region = vox_core::ops::flood_region(model, cell, true);
+                self.selection_model = midx;
                 self.selection = region.into_iter().collect();
                 self.status = format!("selected {} voxel(s)", self.selection.len());
                 return;
@@ -528,7 +577,7 @@ impl VoxIceApp {
                 }
             }
         };
-        self.apply_edit(0, vec![edit]);
+        self.apply_edit(midx, vec![edit]);
     }
 }
 
@@ -567,6 +616,10 @@ impl eframe::App for VoxIceApp {
                 .request_repaint_after(std::time::Duration::from_millis(120));
         }
 
+        if ui.ctx().input(|i| i.key_pressed(egui::Key::F1)) {
+            self.console_visible = !self.console_visible;
+            self.console_focus_next = self.console_visible;
+        }
         let editing_text = ui.ctx().text_edit_focused();
         // Global shortcuts (parity with hotkey.txt contexts).
         if !editing_text {
@@ -716,6 +769,62 @@ impl eframe::App for VoxIceApp {
             ));
         });
 
+        if self.console_visible {
+            egui::Panel::bottom("console").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(">");
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.console_text)
+                            .desired_width(560.0)
+                            .hint_text(
+                                "console [F1] — type help, Enter to run, arrows for history",
+                            ),
+                    );
+                    if self.console_focus_next {
+                        resp.request_focus();
+                        self.console_focus_next = false;
+                    }
+                    if resp.has_focus() {
+                        let (up, down) = ui.ctx().input(|i| {
+                            (
+                                i.key_pressed(egui::Key::ArrowUp),
+                                i.key_pressed(egui::Key::ArrowDown),
+                            )
+                        });
+                        if up && !self.console_history.is_empty() {
+                            let n = self.console_history.len();
+                            let idx = self
+                                .console_history
+                                .iter()
+                                .position(|h| h == &self.console_text)
+                                .map(|p| p.saturating_sub(1))
+                                .unwrap_or(n - 1);
+                            self.console_text = self.console_history[idx].clone();
+                        } else if down && !self.console_history.is_empty() {
+                            match self
+                                .console_history
+                                .iter()
+                                .position(|h| h == &self.console_text)
+                            {
+                                Some(p) if p + 1 < self.console_history.len() => {
+                                    self.console_text = self.console_history[p + 1].clone();
+                                }
+                                _ => self.console_text.clear(),
+                            }
+                        }
+                    }
+                    if resp.lost_focus() && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter)) {
+                        let line = std::mem::take(&mut self.console_text);
+                        if !line.trim().is_empty() {
+                            self.console_history.push(line.clone());
+                            self.exec_console(&line);
+                        }
+                        ui.ctx().memory_mut(|m| m.request_focus(resp.id));
+                    }
+                });
+            });
+        }
+
         egui::Panel::right("side")
             .default_size(250.0)
             .show(ui, |ui| {
@@ -724,6 +833,7 @@ impl eframe::App for VoxIceApp {
                     ui.radio_value(&mut self.tool, Tool::Attach, "Attach [T]");
                     ui.radio_value(&mut self.tool, Tool::Erase, "Erase [R]");
                     ui.radio_value(&mut self.tool, Tool::Paint, "Paint [G]");
+                    ui.checkbox(&mut self.world_mode, "World Edit (click selects object)");
                     ui.label("Brush mode:");
                     ui.horizontal_wrapped(|ui| {
                         ui.selectable_value(&mut self.brush_mode, BrushMode::Vox, "Vox [V]");
@@ -748,7 +858,8 @@ impl eframe::App for VoxIceApp {
                                         index: self.selected,
                                     })
                                     .collect();
-                                self.apply_edit(0, edits);
+                                let m = self.selection_model;
+                                self.apply_edit(m, edits);
                             }
                             if ui.button("Erase Sel").clicked() {
                                 let edits: Vec<VoxelEdit> = self
@@ -756,7 +867,8 @@ impl eframe::App for VoxIceApp {
                                     .iter()
                                     .map(|&(x, y, z)| VoxelEdit { x, y, z, index: 0 })
                                     .collect();
-                                self.apply_edit(0, edits);
+                                let m = self.selection_model;
+                                self.apply_edit(m, edits);
                             }
                             if ui.button("Clear Sel").clicked() {
                                 self.selection.clear();
@@ -881,6 +993,54 @@ impl eframe::App for VoxIceApp {
                                     }
                                 }
                             });
+                            ui.label("Layers:");
+                            for layer in &graph.layers {
+                                ui.horizontal(|ui| {
+                                    let hidden = layer.is_hidden();
+                                    if ui.button(if hidden { "Show" } else { "Hide" }).clicked() {
+                                        let lid = layer.id;
+                                        self.apply_scene_op("toggle layer", |g| {
+                                            vox_core::world::set_layer_hidden(g, lid, !hidden)
+                                        });
+                                    }
+                                    let label = format!(
+                                        "#{} {}{}",
+                                        layer.id,
+                                        layer.name().unwrap_or(""),
+                                        if hidden { " (hidden)" } else { "" }
+                                    );
+                                    if ui
+                                        .selectable_label(self.selected_layer == layer.id, label)
+                                        .clicked()
+                                    {
+                                        self.selected_layer = layer.id;
+                                    }
+                                });
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("Assign Sel. to Layer").clicked() {
+                                    if let Some(id) = self.selected_node {
+                                        let lid = self.selected_layer;
+                                        self.apply_scene_op("assign layer", |g| {
+                                            vox_core::world::set_node_layer(g, id, lid)
+                                        });
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.layer_name_buf)
+                                        .desired_width(120.0)
+                                        .hint_text("layer name"),
+                                );
+                                if ui.button("Rename Layer").clicked() {
+                                    let lid = self.selected_layer;
+                                    let name = self.layer_name_buf.clone();
+                                    self.apply_scene_op("rename layer", |g| {
+                                        vox_core::world::rename_layer(g, lid, &name)
+                                    });
+                                }
+                            });
                             let anims = vox_core::world::animation_models(&graph);
                             if !anims.is_empty() {
                                 ui.label(format!("Animation: {} frame(s)", anims.len()));
@@ -915,6 +1075,64 @@ impl eframe::App for VoxIceApp {
                                         self.anim_frame = (self.anim_frame + 1) % anims.len();
                                     }
                                     ui.label(format!("{}/{}", self.anim_frame + 1, anims.len()));
+                                });
+                                ui.horizontal(|ui| {
+                                    if ui.button("Add Frame").clicked() {
+                                        if let Some(&(_, cur_mid)) = anims.get(self.anim_frame) {
+                                            if let Some(src_model) =
+                                                self.doc.models.get(cur_mid as usize).cloned()
+                                            {
+                                                let size = src_model.size();
+                                                let voxels: Vec<VoxelEdit> = src_model
+                                                    .voxels()
+                                                    .map(|v| VoxelEdit {
+                                                        x: v.x,
+                                                        y: v.y,
+                                                        z: v.z,
+                                                        index: v.index,
+                                                    })
+                                                    .collect();
+                                                let _ = vox_core::apply(
+                                                    &mut self.doc,
+                                                    &mut self.journal,
+                                                    &Command::AddModel { size },
+                                                );
+                                                let new_id = (self.doc.models.len() - 1) as i32;
+                                                let _ = vox_core::apply(
+                                                    &mut self.doc,
+                                                    &mut self.journal,
+                                                    &Command::ReplaceModel {
+                                                        model: new_id as usize,
+                                                        size,
+                                                        voxels,
+                                                    },
+                                                );
+                                                self.apply_scene_op("Add Frame", |g| {
+                                                    vox_core::world::add_animation_frame(g, new_id)
+                                                });
+                                                self.anim_frame = anims.len();
+                                            }
+                                        }
+                                    }
+                                    if ui.button("Delete Frame").clicked() {
+                                        if let Some(&(fr, mid)) = anims.get(self.anim_frame) {
+                                            let _ = vox_core::apply(
+                                                &mut self.doc,
+                                                &mut self.journal,
+                                                &Command::RemoveModel {
+                                                    index: mid as usize,
+                                                },
+                                            );
+                                            self.apply_scene_op("Delete Frame", |g| {
+                                                vox_core::world::remove_animation_frame(g, fr, mid)
+                                            });
+                                            if self.anim_frame >= anims.len().saturating_sub(1)
+                                                && self.anim_frame > 0
+                                            {
+                                                self.anim_frame -= 1;
+                                            }
+                                        }
+                                    }
                                 });
                             }
                         }

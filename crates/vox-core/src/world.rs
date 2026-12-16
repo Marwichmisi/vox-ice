@@ -192,6 +192,77 @@ pub fn rotate_transform(graph: &mut SceneGraph, id: i32, axis: usize, dir: i32) 
     true
 }
 
+/// Assign a Transform node to a layer (world-editor layer panel).
+pub fn set_node_layer(graph: &mut SceneGraph, id: i32, layer_id: i32) -> bool {
+    let Some(Node::Transform { layer_id: slot, .. }) =
+        graph.nodes.iter_mut().find(|n| n.id() == id)
+    else {
+        return false;
+    };
+    *slot = layer_id;
+    true
+}
+
+/// Renumber `_f` frame indices of the animation shape sequentially
+/// after a frame removal (entries keep model-id order of frames).
+pub fn renumber_animation(graph: &mut SceneGraph) -> bool {
+    for n in &mut graph.nodes {
+        if let Node::Shape { models, .. } = n {
+            let has_frames = models.iter().any(|(_, a)| dict_get(a, "_f").is_some());
+            if has_frames {
+                models.sort_by_key(|(_, a)| {
+                    dict_get(a, "_f")
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .unwrap_or(0)
+                });
+                for (i, (_, attrs)) in models.iter_mut().enumerate() {
+                    set_attr(attrs, "_f", &i.to_string());
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Append a frame entry for `model_id` to the animation shape.
+pub fn add_animation_frame(graph: &mut SceneGraph, model_id: i32) -> bool {
+    for n in &mut graph.nodes {
+        if let Node::Shape { models, .. } = n {
+            let has = models.iter().any(|(_, a)| dict_get(a, "_f").is_some());
+            if has {
+                let f = models.len() as i32;
+                models.push((model_id, vec![("_f".into(), f.to_string())]));
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Remove the frame currently at position `frame` (by `_f` value) from
+/// the animation shape, renumber `_f`, and decrement model ids greater
+/// than `removed_model_id` (their models shifted after removal).
+pub fn remove_animation_frame(graph: &mut SceneGraph, frame: i32, removed_model_id: i32) -> bool {
+    for n in &mut graph.nodes {
+        if let Node::Shape { models, .. } = n {
+            let has = models.iter().any(|(_, a)| dict_get(a, "_f").is_some());
+            if has {
+                models.retain(|(_, a)| {
+                    dict_get(a, "_f").and_then(|s| s.parse::<i32>().ok()) != Some(frame)
+                });
+                for (mid, _) in models.iter_mut() {
+                    if *mid > removed_model_id {
+                        *mid -= 1;
+                    }
+                }
+                return renumber_animation(graph);
+            }
+        }
+    }
+    false
+}
+
 pub fn set_node_hidden(graph: &mut SceneGraph, id: i32, hidden: bool) {
     if let Some(n) = graph.nodes.iter_mut().find(|n| n.id() == id) {
         let attrs = match n {
