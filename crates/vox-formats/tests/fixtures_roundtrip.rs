@@ -50,6 +50,12 @@ fn fixtures_parse_and_round_trip() {
             path.display()
         );
         assert_eq!(
+            again.document.raw_chunks,
+            report.document.raw_chunks,
+            "raw chunk content drift on {}",
+            path.display()
+        );
+        assert_eq!(
             again.document.notes,
             report.document.notes,
             "notes drift on {}",

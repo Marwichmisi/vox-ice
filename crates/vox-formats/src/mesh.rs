@@ -23,6 +23,9 @@ pub struct MeshOptions {
     pub y_up: bool,
     /// true = clockwise winding (reference `cw = 1`).
     pub cw: bool,
+    /// true = export model-local coordinates (ignore scene transforms);
+    /// false = world-space objects (reference default).
+    pub local_space: bool,
 }
 
 impl Default for MeshOptions {
@@ -31,6 +34,7 @@ impl Default for MeshOptions {
             scale: 0.1,
             y_up: true,
             cw: false,
+            local_space: false,
         }
     }
 }
@@ -116,27 +120,140 @@ pub fn export_obj(doc: &Document, name: &str, opts: &MeshOptions) -> (String, St
     obj.push_str(&format!("mtllib {name}.mtl\n"));
     let mut mtl = String::from("# Vox Ice palette material\nnewmtl palette\nKa 1.000 1.000 1.000\nKd 1.000 1.000 1.000\nKs 0.000 0.000 0.000\n");
     mtl.push_str(&format!("map_Kd {name}.png\n"));
-
     // Palette UVs: one texcoord per palette index 1..=255 on the 256x1 line.
     for idx in 1..=255u16 {
         let u = (idx as f32 - 0.5) / 256.0;
         obj.push_str(&format!("vt {u:.6} 0.500000\n"));
     }
-    // Six normals (transformed), in FACES order.
-    for &(delta, _) in &FACES {
-        let m = map_point(delta, opts.y_up);
-        obj.push_str(&format!("vn {} {} {}\n", m[0], m[1], m[2]));
+
+    // Object list: (model, rotation, translation, object name).
+    // Scene-aware when a scene graph is present (world positions,
+    // per-object `o` lines), like the reference exporter.
+    struct ObjItem<'a> {
+        model: &'a Model,
+        rot: [[i32; 3]; 3],
+        trans: [i32; 3],
+        label: String,
+    }
+    let graph = vox_core::scene::parse_scene(&doc.raw_chunks).ok();
+    let mut items: Vec<ObjItem> = Vec::new();
+    let identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    if let Some(g) = &graph {
+        if !g.nodes.is_empty() && !opts.local_space {
+            type ObjTransform = ([[i32; 3]; 3], [i32; 3], String);
+            let mut by_child: std::collections::HashMap<i32, ObjTransform> =
+                std::collections::HashMap::new();
+            for n in &g.nodes {
+                if let vox_core::scene::Node::Transform {
+                    id,
+                    child_id,
+                    frames,
+                    ..
+                } = n
+                {
+                    let f = frames.first();
+                    by_child.insert(
+                        *child_id,
+                        (
+                            f.map(|f| f.rotation).unwrap_or(identity),
+                            f.map(|f| f.translation).unwrap_or([0; 3]),
+                            n.name().unwrap_or("").to_string(),
+                        ),
+                    );
+                    let _ = id;
+                }
+            }
+            for n in &g.nodes {
+                if let vox_core::scene::Node::Shape { id, models, .. } = n {
+                    let Some(&(mid, _)) = models.first() else {
+                        continue;
+                    };
+                    let Some(model) = doc.models.get(mid as usize) else {
+                        continue;
+                    };
+                    let (rot, trans, tname) =
+                        by_child
+                            .get(id)
+                            .cloned()
+                            .unwrap_or((identity, [0; 3], String::new()));
+                    let label = n
+                        .name()
+                        .map(|s| s.to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(tname);
+                    let label = if label.is_empty() {
+                        format!("{name}-{mid}-{id}")
+                    } else {
+                        label
+                    };
+                    items.push(ObjItem {
+                        model,
+                        rot,
+                        trans,
+                        label,
+                    });
+                }
+            }
+        }
+    }
+    if items.is_empty() {
+        for (i, m) in doc.models.iter().enumerate() {
+            items.push(ObjItem {
+                model: m,
+                rot: identity,
+                trans: [0; 3],
+                label: format!("{name}-{i}"),
+            });
+        }
     }
 
     let mut verts: HashMap<[i32; 3], usize> = HashMap::new();
+    let mut normals: HashMap<[i32; 3], usize> = HashMap::new();
+    let mut normal_lines: Vec<String> = Vec::new();
     let mut faces_text = String::new();
-    for model in &doc.models {
-        for mut q in collect_quads(model) {
+    for item in &items {
+        faces_text.push_str(&format!("o {}\n", item.label));
+        for mut q in collect_quads(item.model) {
             maybe_flip(&mut q.corners, opts.cw);
-            let normal_id = FACES.iter().position(|(d, _)| *d == q.normal).unwrap() + 1;
+            // Transform normal by rotation, then axis-map.
+            let nd = [
+                item.rot[0][0] * q.normal[0]
+                    + item.rot[0][1] * q.normal[1]
+                    + item.rot[0][2] * q.normal[2],
+                item.rot[1][0] * q.normal[0]
+                    + item.rot[1][1] * q.normal[1]
+                    + item.rot[1][2] * q.normal[2],
+                item.rot[2][0] * q.normal[0]
+                    + item.rot[2][1] * q.normal[1]
+                    + item.rot[2][2] * q.normal[2],
+            ];
+            let nkey = map_point(nd, opts.y_up);
+            let normal_id = match normals.get(&nkey) {
+                Some(&id) => id,
+                None => {
+                    let id = normals.len() + 1;
+                    normals.insert(nkey, id);
+                    normal_lines.push(format!("vn {} {} {}\n", nkey[0], nkey[1], nkey[2]));
+                    id
+                }
+            };
             let mut ids = [0usize; 4];
             for (i, corner) in q.corners.iter().enumerate() {
-                let key = map_point(*corner, opts.y_up);
+                let world = [
+                    item.rot[0][0] * corner[0]
+                        + item.rot[0][1] * corner[1]
+                        + item.rot[0][2] * corner[2]
+                        + item.trans[0],
+                    item.rot[1][0] * corner[0]
+                        + item.rot[1][1] * corner[1]
+                        + item.rot[1][2] * corner[2]
+                        + item.trans[1],
+                    item.rot[2][0] * corner[0]
+                        + item.rot[2][1] * corner[1]
+                        + item.rot[2][2] * corner[2]
+                        + item.trans[2],
+                ];
+                let key = map_point(world, opts.y_up);
                 ids[i] = match verts.get(&key) {
                     Some(&id) => id,
                     None => {
@@ -153,7 +270,11 @@ pub fn export_obj(doc: &Document, name: &str, opts: &MeshOptions) -> (String, St
             ));
         }
     }
-    // Vertices were assigned ids during the walk; emit them in id order.
+    // Normal lines must precede faces in OBJ? They can appear anywhere
+    // before use; emit them before the vert block for tidiness.
+    for line in &normal_lines {
+        obj.push_str(line);
+    }
     let mut ordered: Vec<([i32; 3], usize)> = verts.into_iter().collect();
     ordered.sort_by_key(|&(_, id)| id);
     for (p, _) in &ordered {

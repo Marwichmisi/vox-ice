@@ -365,6 +365,22 @@ mod tests {
     }
 
     #[test]
+    fn accepts_version_150_header() {
+        // The public spec documents version 150; shipped samples are 200.
+        // Patching the version field of a v200 file must still parse
+        // (same chunk layout), proving multi-generation tolerance.
+        let mut doc = Document::default();
+        let mut m = Model::new([2, 2, 2]).unwrap();
+        m.set(0, 0, 0, 4).unwrap();
+        doc.models.push(m);
+        let mut bytes = write_vox(&doc);
+        bytes[4..8].copy_from_slice(&150u32.to_le_bytes());
+        let report = parse_vox(&bytes).unwrap();
+        assert_eq!(report.version, 150);
+        assert_eq!(report.document.voxel_total(), 1);
+    }
+
+    #[test]
     fn rejects_garbage() {
         assert!(parse_vox(b"NOPE").is_err());
         assert!(parse_vox(&[0u8; 3]).is_err());

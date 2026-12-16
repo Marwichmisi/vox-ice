@@ -85,6 +85,7 @@ pub struct VoxIceApp {
     collapsed_groups: std::collections::HashSet<i32>,
     pos_buf: [i32; 3],
     synced_node: Option<i32>,
+    icon_texs: Option<Vec<egui::TextureHandle>>,
     cam_slots: [Option<OrbitCamera>; 10],
     cam_slot: usize,
     anim_frame: usize,
@@ -170,6 +171,7 @@ impl Default for VoxIceApp {
             collapsed_groups: std::collections::HashSet::new(),
             pos_buf: [0; 3],
             synced_node: None,
+            icon_texs: None,
             cam_slots: [None; 10],
             cam_slot: 0,
             anim_frame: 0,
@@ -916,6 +918,42 @@ impl VoxIceApp {
         self.status = "pattern palette matched".into();
     }
 
+    fn load_icons(&mut self, ctx: &egui::Context) {
+        if self.icon_texs.is_some() {
+            return;
+        }
+        let files: &[&[u8]] = &[
+            include_bytes!("../../../assets/icons/open.png"),
+            include_bytes!("../../../assets/icons/save.png"),
+            include_bytes!("../../../assets/icons/new.png"),
+            include_bytes!("../../../assets/icons/undo.png"),
+            include_bytes!("../../../assets/icons/redo.png"),
+        ];
+        let mut texs = Vec::new();
+        for (i, bytes) in files.iter().enumerate() {
+            if let Ok(img) = image::load_from_memory(bytes) {
+                let rgba = img.to_rgba8();
+                let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+                let color = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba.into_raw());
+                texs.push(ctx.load_texture(
+                    format!("icon{i}"),
+                    color,
+                    egui::TextureOptions::default(),
+                ));
+            }
+        }
+        self.icon_texs = Some(texs);
+    }
+
+    fn icon_button(&self, ui: &mut egui::Ui, idx: usize, label: &str) -> egui::Response {
+        match self.icon_texs.as_ref().and_then(|v| v.get(idx)) {
+            Some(tex) => ui
+                .add(egui::Button::image((tex.id(), egui::vec2(16.0, 16.0))))
+                .on_hover_text(label),
+            None => ui.button(label),
+        }
+    }
+
     fn pick_at(&self, rect: egui::Rect, pointer: egui::Pos2) -> Option<Pick> {
         if self.doc.models.is_empty() {
             return None;
@@ -1204,6 +1242,7 @@ impl eframe::App for VoxIceApp {
         if let Some(p) = dropped.first() {
             self.load_from(p);
         }
+        self.load_icons(ui.ctx());
         self.sync_from_selection();
         // Animation playback advance (UI-time only; core stays deterministic).
         let anim_count = vox_core::scene::parse_scene(&self.doc.raw_chunks)
@@ -1390,18 +1429,18 @@ impl eframe::App for VoxIceApp {
                 ui.separator();
                 ui.label("Path:");
                 ui.add(egui::TextEdit::singleline(&mut self.path_text).desired_width(320.0));
-                if ui.button("Open").clicked() {
+                if self.icon_button(ui, 0, "Open").clicked() {
                     let p = PathBuf::from(&self.path_text);
                     self.load_from(&p);
                 }
-                if ui.button("Save").clicked() {
+                if self.icon_button(ui, 1, "Save").clicked() {
                     let p = self
                         .current_path
                         .clone()
                         .unwrap_or_else(|| PathBuf::from(&self.path_text));
                     self.save_to_path(&p);
                 }
-                if ui.button("New").clicked() {
+                if self.icon_button(ui, 2, "New").clicked() {
                     let _ = std::fs::remove_file("autosave.vox");
                     *self = Self::default();
                     self.status = "new document".into();
@@ -1446,10 +1485,10 @@ impl eframe::App for VoxIceApp {
                     }
                 }
                 ui.separator();
-                if ui.button("Undo").clicked() && self.journal.undo(&mut self.doc) {
+                if self.icon_button(ui, 3, "Undo").clicked() && self.journal.undo(&mut self.doc) {
                     self.status = "undo".into();
                 }
-                if ui.button("Redo").clicked() && self.journal.redo(&mut self.doc) {
+                if self.icon_button(ui, 4, "Redo").clicked() && self.journal.redo(&mut self.doc) {
                     self.status = "redo".into();
                 }
             });

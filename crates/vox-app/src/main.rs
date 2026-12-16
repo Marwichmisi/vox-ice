@@ -16,7 +16,22 @@ use app::VoxIceApp;
 fn main() -> eframe::Result {
     // DA « Clair minéral chaud » tokens (ADR-0001, Q6): warm mineral
     // light surfaces, terracotta accent, dark warm-brown text.
-    let options = eframe::NativeOptions::default();
+    let icon: Option<egui::IconData> =
+        image::load_from_memory(include_bytes!("../../../assets/icon-512.png"))
+            .ok()
+            .map(|img| {
+                let rgba = img.to_rgba8();
+                egui::IconData {
+                    rgba: rgba.into_raw(),
+                    width: img.width(),
+                    height: img.height(),
+                }
+            });
+    let mut options = eframe::NativeOptions::default();
+    if let Some(icon) = icon {
+        options.viewport = options.viewport.with_icon(icon);
+    }
+    options.viewport = options.viewport.with_inner_size([1280.0, 800.0]);
     eframe::run_native(
         "Vox Ice",
         options,
