@@ -286,6 +286,5 @@ impl VoxIceApp {
             }
             Err(e) => self.status = format!("code brush refused: {e}"),
         }
-        return;
     }
 }

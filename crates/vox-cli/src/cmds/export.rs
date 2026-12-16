@@ -1,0 +1,333 @@
+//! CLI `cmd_*` implementations: export group (extracted from
+//! main.rs; behaviour unchanged).
+
+use std::path::PathBuf;
+
+use anyhow::{bail, Context, Result};
+
+use super::{ext, load, write_doc};
+
+pub(super) fn cmd_inspect(path: PathBuf) -> Result<()> {
+    let (ice, warnings) = load(&path)?;
+    let doc = &ice.document;
+    println!("file: {}", path.display());
+    println!("models: {}", doc.models.len());
+    for (i, m) in doc.models.iter().enumerate() {
+        let s = m.size();
+        println!(
+            "  model {i}: {}x{}x{} ({} voxels)",
+            s[0],
+            s[1],
+            s[2],
+            m.voxel_count()
+        );
+    }
+    println!("total voxels: {}", doc.voxel_total());
+    println!("raw chunks preserved: {}", doc.raw_chunks.len());
+    match vox_core::scene::parse_scene(&doc.raw_chunks) {
+        Ok(g) => {
+            println!(
+                "scene: {} nodes, {} layers, root {:?}",
+                g.nodes.len(),
+                g.layers.len(),
+                g.root_id()
+            );
+            for n in &g.nodes {
+                match n {
+                    vox_core::scene::Node::Shape { id, models, .. } => {
+                        println!("  shape {id}: {} model(s)", models.len());
+                    }
+                    vox_core::scene::Node::Transform { id, frames, .. } => {
+                        println!("  transform {id}: {} frame(s)", frames.len());
+                    }
+                    vox_core::scene::Node::Group { id, children, .. } => {
+                        println!("  group {id}: {} children", children.len());
+                    }
+                }
+            }
+        }
+        Err(e) => println!("scene parse failed: {e}"),
+    }
+    println!("revision: {}", doc.revision);
+    for w in &warnings {
+        println!("warning: {w}");
+    }
+    Ok(())
+}
+
+pub(super) fn cmd_convert(input: PathBuf, output: PathBuf) -> Result<()> {
+    let (ice, warnings) = load(&input)?;
+    for w in &warnings {
+        eprintln!("warning: {w}");
+    }
+    let out_bytes = match ext(&output).as_str() {
+        "ice" => vox_ice::write_ice(&ice),
+        "vox" => vox_formats::write_vox(&ice.document),
+        other => bail!("unsupported output extension .{other} (expected .vox or .ice)"),
+    };
+    std::fs::write(&output, &out_bytes).with_context(|| format!("writing {}", output.display()))?;
+    println!(
+        "{} -> {} ({} bytes)",
+        input.display(),
+        output.display(),
+        out_bytes.len()
+    );
+    Ok(())
+}
+
+pub(super) fn cmd_export_obj(
+    input: PathBuf,
+    prefix: PathBuf,
+    no_merge_faces: bool,
+    z_up: bool,
+) -> Result<()> {
+    let (ice, _) = load(&input)?;
+    let name = prefix
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "model".into());
+    let (obj, mtl) = vox_formats::mesh::export_obj(
+        &ice.document,
+        &name,
+        &vox_formats::mesh::MeshOptions {
+            merge_faces: !no_merge_faces,
+            y_up: !z_up,
+            ..Default::default()
+        },
+    );
+    let png = vox_formats::palette_png::palette_to_png(&ice.document.palette)
+        .context("encoding palette PNG")?;
+    std::fs::write(prefix.with_extension("obj"), obj).context("writing .obj")?;
+    std::fs::write(prefix.with_extension("mtl"), mtl).context("writing .mtl")?;
+    std::fs::write(prefix.with_extension("png"), png).context("writing palette .png")?;
+    println!("exported {}.obj/.mtl/.png", prefix.display());
+    Ok(())
+}
+
+pub(super) fn cmd_export_ply(input: PathBuf, output: PathBuf, no_merge_faces: bool) -> Result<()> {
+    let (ice, _) = load(&input)?;
+    let ply = vox_formats::mesh::export_ply(
+        &ice.document,
+        &vox_formats::mesh::MeshOptions {
+            merge_faces: !no_merge_faces,
+            ..Default::default()
+        },
+    );
+    std::fs::write(&output, ply).with_context(|| format!("writing {}", output.display()))?;
+    println!("{} -> {} ", input.display(), output.display());
+    Ok(())
+}
+
+pub(super) fn cmd_export_palette(input: PathBuf, output: PathBuf) -> Result<()> {
+    let (ice, _) = load(&input)?;
+    let bytes: Vec<u8> = match ext(&output).as_str() {
+        "png" => vox_formats::palette_png::palette_to_png(&ice.document.palette)
+            .context("encoding palette PNG")?,
+        "act" => vox_formats::act::palette_to_act(&ice.document.palette).to_vec(),
+        other => bail!("unsupported palette extension .{other} (expected .png or .act)"),
+    };
+    std::fs::write(&output, &bytes).with_context(|| format!("writing {}", output.display()))?;
+    println!(
+        "{} -> {} ({} bytes)",
+        input.display(),
+        output.display(),
+        bytes.len()
+    );
+    Ok(())
+}
+
+pub(super) fn cmd_import_palette(
+    input: PathBuf,
+    palette_png: PathBuf,
+    output: PathBuf,
+) -> Result<()> {
+    let (mut ice, _) = load(&input)?;
+    let png_bytes = std::fs::read(&palette_png)
+        .with_context(|| format!("reading {}", palette_png.display()))?;
+    ice.document.palette = match ext(&palette_png).as_str() {
+        "act" => vox_formats::act::parse_act(&png_bytes).context("parsing ACT palette")?,
+        _ => vox_formats::palette_png::parse_palette_png(&png_bytes)
+            .context("parsing palette PNG")?,
+    };
+    let out_bytes = match ext(&output).as_str() {
+        "ice" => vox_ice::write_ice(&ice),
+        "vox" => vox_formats::write_vox(&ice.document),
+        other => bail!("unsupported output extension .{other} (expected .vox or .ice)"),
+    };
+    std::fs::write(&output, &out_bytes).with_context(|| format!("writing {}", output.display()))?;
+    println!(
+        "palette replaced -> {} ({} bytes)",
+        output.display(),
+        out_bytes.len()
+    );
+    Ok(())
+}
+
+pub(super) fn cmd_export_points(input: PathBuf, output: PathBuf) -> Result<()> {
+    let (ice, _) = load(&input)?;
+    let ply = vox_formats::volumes::export_points_ply(
+        &ice.document,
+        &vox_formats::mesh::MeshOptions::default(),
+        [0.0; 3],
+    );
+    std::fs::write(&output, ply).with_context(|| format!("writing {}", output.display()))?;
+    println!("{} -> {}", input.display(), output.display());
+    Ok(())
+}
+
+pub(super) fn cmd_export_cubes(input: PathBuf, prefix: PathBuf) -> Result<()> {
+    let (ice, _) = load(&input)?;
+    let name = prefix
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "model".into());
+    let (obj, mtl) = vox_formats::volumes::export_cubes_obj(
+        &ice.document,
+        &name,
+        0.1,
+        &vox_formats::mesh::MeshOptions::default(),
+    );
+    let png = vox_formats::palette_png::palette_to_png(&ice.document.palette)
+        .context("encoding palette PNG")?;
+    std::fs::write(prefix.with_extension("obj"), obj).context("writing .obj")?;
+    std::fs::write(prefix.with_extension("mtl"), mtl).context("writing .mtl")?;
+    std::fs::write(prefix.with_extension("png"), png).context("writing palette .png")?;
+    println!("exported {}.obj/.mtl/.png", prefix.display());
+    Ok(())
+}
+
+pub(super) fn cmd_export_slice(input: PathBuf, output: PathBuf) -> Result<()> {
+    let (ice, _) = load(&input)?;
+    let png = vox_formats::volumes::export_slice_png(&ice.document).context("slice export")?;
+    std::fs::write(&output, &png).with_context(|| format!("writing {}", output.display()))?;
+    println!(
+        "{} -> {} ({} bytes)",
+        input.display(),
+        output.display(),
+        png.len()
+    );
+    Ok(())
+}
+
+pub(super) fn cmd_export_sprite2d(input: PathBuf, output: PathBuf) -> Result<()> {
+    let (ice, _) = load(&input)?;
+    let png = vox_formats::volumes::export_sprite_2d_png(&ice.document, 16, true, false)
+        .context("2d sprite export")?;
+    std::fs::write(&output, &png).with_context(|| format!("writing {}", output.display()))?;
+    println!(
+        "{} -> {} ({} bytes)",
+        input.display(),
+        output.display(),
+        png.len()
+    );
+    Ok(())
+}
+
+pub(super) fn cmd_export_iso(input: PathBuf, output: PathBuf) -> Result<()> {
+    let (ice, _) = load(&input)?;
+    let png = vox_formats::volumes::export_iso_png(&ice.document, 2, 4, 4).context("iso export")?;
+    std::fs::write(&output, &png).with_context(|| format!("writing {}", output.display()))?;
+    println!(
+        "{} -> {} ({} bytes)",
+        input.display(),
+        output.display(),
+        png.len()
+    );
+    Ok(())
+}
+
+pub(super) fn cmd_export_component(input: PathBuf, kind: String, output: PathBuf) -> Result<()> {
+    let (ice, _) = load(&input)?;
+    let text = vox_formats::textcomp::export_component(&ice.document, &kind)
+        .context("exporting component")?;
+    std::fs::write(&output, text).with_context(|| format!("writing {}", output.display()))?;
+    println!("{} [{}] -> {}", input.display(), kind, output.display());
+    Ok(())
+}
+
+pub(super) fn cmd_import_component(
+    input: PathBuf,
+    kind: String,
+    component: PathBuf,
+    output: PathBuf,
+) -> Result<()> {
+    let (mut ice, _) = load(&input)?;
+    let text = std::fs::read_to_string(&component)
+        .with_context(|| format!("reading {}", component.display()))?;
+    vox_formats::textcomp::import_component(&mut ice.document, &kind, &text)
+        .context("importing component")?;
+    write_doc(&ice.document, &output)?;
+    println!("{} [{}] -> {}", component.display(), kind, output.display());
+    Ok(())
+}
+
+pub(super) fn cmd_export_xraw(input: PathBuf, output: PathBuf) -> Result<()> {
+    let (ice, _) = load(&input)?;
+    let model = ice
+        .document
+        .models
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("no models"))?;
+    let bytes = vox_formats::xraw::write_xraw(model, &ice.document.palette);
+    std::fs::write(&output, &bytes).with_context(|| format!("writing {}", output.display()))?;
+    println!(
+        "{} -> {} ({} bytes, first model)",
+        input.display(),
+        output.display(),
+        bytes.len()
+    );
+    Ok(())
+}
+
+pub(super) fn cmd_export_qb(input: PathBuf, output: PathBuf) -> Result<()> {
+    let (ice, _) = load(&input)?;
+    let bytes = vox_formats::qb::write_qb(&ice.document);
+    std::fs::write(&output, &bytes).with_context(|| format!("writing {}", output.display()))?;
+    println!(
+        "{} -> {} ({} bytes)",
+        input.display(),
+        output.display(),
+        bytes.len()
+    );
+    Ok(())
+}
+
+pub(super) fn cmd_export_slab(input: PathBuf, output: PathBuf) -> Result<()> {
+    let (ice, _) = load(&input)?;
+    let model = ice
+        .document
+        .models
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("no models"))?;
+    let bytes = vox_formats::slab::write_slab(model, &ice.document.palette);
+    std::fs::write(&output, &bytes).with_context(|| format!("writing {}", output.display()))?;
+    println!(
+        "{} -> {} ({} bytes, first model)",
+        input.display(),
+        output.display(),
+        bytes.len()
+    );
+    Ok(())
+}
+
+pub(super) fn cmd_export_mc(input: PathBuf, output: PathBuf) -> Result<()> {
+    let (ice, _) = load(&input)?;
+    let model = ice
+        .document
+        .models
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("no models"))?;
+    let opts = vox_formats::mesh::MeshOptions {
+        y_up: false,
+        ..Default::default()
+    };
+    let ply = vox_formats::mc::export_mc_ply(model, &ice.document.palette, &opts);
+    std::fs::write(&output, &ply).with_context(|| format!("writing {}", output.display()))?;
+    println!(
+        "{} -> {} ({} bytes)",
+        input.display(),
+        output.display(),
+        ply.len()
+    );
+    Ok(())
+}

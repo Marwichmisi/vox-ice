@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{model::ModelError, Document};
 
+mod journal;
+
+pub use journal::Journal;
+use journal::JournalEntry;
+
 /// Every mutation of a [`Document`] is one of these (plus future variants;
 /// the enum is the versioned contract, hence `#[serde(tag)]`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,126 +94,6 @@ pub enum ApplyError {
     BadPaletteLen(usize),
     #[error(transparent)]
     Model(#[from] ModelError),
-}
-
-/// One journaled command with everything needed to undo/redo it.
-#[derive(Clone, Debug)]
-pub struct JournalEntry {
-    pub command: Command,
-    /// (model, x, y, z, previous index) for every voxel actually changed.
-    voxel_before: Vec<(usize, u8, u8, u8, u8)>,
-    palette_before: Option<(u8, [u8; 4])>,
-    /// Whole-model before-image for `ReplaceModel` (bounded by the
-    /// 256^3 canvas cap enforced at apply time).
-    model_before: Option<(usize, crate::Model)>,
-    /// Raw-chunk before-image for `ReplaceScene`.
-    scene_before: Option<Vec<crate::RawChunk>>,
-    /// Model index appended by `AddModel` (undo removes it).
-    added_model: Option<usize>,
-    removed_model: Option<(usize, crate::Model)>,
-    material_before: Option<(usize, crate::Material)>,
-    palette_replace_before: Option<crate::Palette>,
-    notes_before: Option<Vec<String>>,
-    pub revision_before: u64,
-}
-
-/// Undo/redo stacks. `undo()` pops the last entry and pushes it to redo.
-#[derive(Clone, Debug, Default)]
-pub struct Journal {
-    undo_stack: Vec<JournalEntry>,
-    redo_stack: Vec<JournalEntry>,
-}
-
-impl Journal {
-    pub fn undo_depth(&self) -> usize {
-        self.undo_stack.len()
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.undo_stack.is_empty()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.redo_stack.is_empty()
-    }
-
-    /// Undo the most recent command. Returns false when nothing to undo.
-    pub fn undo(&mut self, doc: &mut Document) -> bool {
-        let Some(entry) = self.undo_stack.pop() else {
-            return false;
-        };
-        revert(doc, &entry);
-        self.redo_stack.push(entry);
-        true
-    }
-
-    /// Redo the most recently undone command.
-    pub fn redo(&mut self, doc: &mut Document) -> bool {
-        let Some(entry) = self.redo_stack.pop() else {
-            return false;
-        };
-        if apply_inner(doc, &entry.command).is_ok() {
-            self.undo_stack.push(entry);
-            true
-        } else {
-            false
-        }
-    }
-}
-
-fn revert(doc: &mut Document, entry: &JournalEntry) {
-    if let Some(old) = &entry.palette_replace_before {
-        doc.palette = old.clone();
-        doc.revision = entry.revision_before;
-        return;
-    }
-    if let Some((slot, old)) = &entry.material_before {
-        if let Some(m) = doc.materials.get_mut(*slot) {
-            *m = old.clone();
-        }
-        doc.revision = entry.revision_before;
-        return;
-    }
-    if let Some(notes) = &entry.notes_before {
-        doc.notes = notes.clone();
-        doc.revision = entry.revision_before;
-        return;
-    }
-    if let Some(raw) = &entry.scene_before {
-        doc.raw_chunks = raw.clone();
-        doc.revision = entry.revision_before;
-        return;
-    }
-    if let Some((idx, old)) = &entry.removed_model {
-        let at = (*idx).min(doc.models.len());
-        doc.models.insert(at, old.clone());
-        doc.revision = entry.revision_before;
-        return;
-    }
-    if let Some(idx) = entry.added_model {
-        if idx < doc.models.len() {
-            doc.models.remove(idx);
-        }
-        doc.revision = entry.revision_before;
-        return;
-    }
-    if let Some((idx, old)) = &entry.model_before {
-        if let Some(slot) = doc.models.get_mut(*idx) {
-            *slot = old.clone();
-        }
-        doc.revision = entry.revision_before;
-        return;
-    }
-    for &(model, x, y, z, prev) in &entry.voxel_before {
-        if let Some(m) = doc.models.get_mut(model) {
-            let _ = m.set(x as u32, y as u32, z as u32, prev);
-        }
-    }
-    if let Some((index, rgba)) = entry.palette_before {
-        doc.palette
-            .set(index, crate::Rgba::new(rgba[0], rgba[1], rgba[2], rgba[3]));
-    }
-    doc.revision = entry.revision_before;
 }
 
 /// Apply `command` to `doc`, journaling its before-image in `journal`.
@@ -367,7 +252,7 @@ pub fn apply(
     Ok(changed)
 }
 
-fn apply_inner(doc: &mut Document, command: &Command) -> Result<usize, ApplyError> {
+pub(super) fn apply_inner(doc: &mut Document, command: &Command) -> Result<usize, ApplyError> {
     match command {
         Command::SetVoxels { model, voxels } => {
             let m = doc

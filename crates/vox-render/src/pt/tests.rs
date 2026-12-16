@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::raycast::frame_camera;
 use vox_core::{Document, Rgba};
