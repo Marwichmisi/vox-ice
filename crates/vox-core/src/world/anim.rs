@@ -86,3 +86,97 @@ pub fn frame_index_at(time: f32, count: usize, looping: bool) -> usize {
     };
     idx as usize
 }
+
+/// Unpack an animation graph into one transform->shape leaf per
+/// frame model (dropping `_f`/`_loop`), keeping the layer table.
+/// Returns the input graph unchanged when it has no animation.
+pub fn unpack_animation(graph: &SceneGraph) -> SceneGraph {
+    let anims = animation_models(graph);
+    if anims.is_empty() {
+        return graph.clone();
+    }
+    let mut nodes = vec![
+        Node::Transform {
+            id: 0,
+            attrs: vec![],
+            child_id: 1,
+            layer_id: -1,
+            frames: vec![Frame::new([0, 0, 0])],
+        },
+        Node::Group {
+            id: 1,
+            attrs: vec![],
+            children: Vec::new(),
+        },
+    ];
+    let mut next = 2;
+    for &(_frame, mid) in &anims {
+        let (tid, sid) = (next, next + 1);
+        next += 2;
+        if let Node::Group { children, .. } = &mut nodes[1] {
+            children.push(tid);
+        }
+        nodes.push(Node::Transform {
+            id: tid,
+            attrs: vec![],
+            child_id: sid,
+            layer_id: 0,
+            frames: vec![Frame::new([0, 0, 0])],
+        });
+        nodes.push(Node::Shape {
+            id: sid,
+            attrs: vec![],
+            models: vec![(mid, vec![])],
+        });
+    }
+    SceneGraph {
+        nodes,
+        layers: graph.layers.clone(),
+    }
+}
+
+/// Swap two frame indices in the `_f` attributes (`move frame`).
+/// Returns false unless both indices exist.
+pub fn swap_frame_indices(graph: &mut SceneGraph, a: i32, b: i32) -> bool {
+    if a == b {
+        return false;
+    }
+    let anims = animation_models(graph);
+    if !anims.iter().any(|(f, _)| *f == a) || !anims.iter().any(|(f, _)| *f == b) {
+        return false;
+    }
+    const TMP: i32 = i32::MIN / 2;
+    for (from, to) in [(a, TMP), (b, a), (TMP, b)] {
+        for n in graph.nodes.iter_mut() {
+            if let Node::Shape { models, .. } = n {
+                for (_, attrs) in models.iter_mut() {
+                    let cur = dict_get(attrs, "_f").and_then(|s| s.parse::<i32>().ok());
+                    if cur == Some(from) {
+                        super::set_attr(attrs, "_f", &to.to_string());
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Set or clear `_loop = "1"` on the animation shape (loop toggle).
+/// Returns false when the graph has no animation shape.
+pub fn set_animation_loop(graph: &mut SceneGraph, on: bool) -> bool {
+    let mut found = false;
+    for n in graph.nodes.iter_mut() {
+        if let Node::Shape { attrs, models, .. } = n {
+            let is_anim = models.iter().any(|(_, a)| dict_get(a, "_f").is_some());
+            if is_anim {
+                found = true;
+                if on {
+                    super::set_attr(attrs, "_loop", "1");
+                } else {
+                    attrs.retain(|(k, _)| k != "_loop");
+                }
+            }
+        }
+    }
+    found
+}

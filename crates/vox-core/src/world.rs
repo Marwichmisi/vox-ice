@@ -7,10 +7,15 @@
 
 mod anim;
 pub mod boolean;
-pub use anim::{animation_models, frame_index_at, pack_animation};
+pub use anim::{
+    animation_models, frame_index_at, pack_animation, set_animation_loop, swap_frame_indices,
+    unpack_animation,
+};
 pub use boolean::{boolean_models, BoolOp};
 
-use crate::scene::{dict_get, encode_layer, encode_node, Dict, Frame, Node, Rotation, SceneGraph};
+use crate::scene::{
+    dict_get, encode_layer, encode_node, Dict, Frame, Layer, Node, Rotation, SceneGraph,
+};
 use crate::RawChunk;
 
 fn set_attr(dict: &mut Dict, key: &str, value: &str) {
@@ -655,6 +660,55 @@ pub fn set_layer_hidden(graph: &mut SceneGraph, layer_id: i32, hidden: bool) -> 
     true
 }
 
+/// Set a layer's display colour (`_color` = "r g b").
+pub fn set_layer_color(graph: &mut SceneGraph, layer_id: i32, rgb: [u8; 3]) -> bool {
+    let Some(l) = graph.layers.iter_mut().find(|l| l.id == layer_id) else {
+        return false;
+    };
+    set_attr(
+        &mut l.attrs,
+        "_color",
+        &format!("{} {} {}", rgb[0], rgb[1], rgb[2]),
+    );
+    true
+}
+
+/// Sort layers by name (unnamed layers keep relative order at the end
+/// of their name group via a stable sort on the name or "").
+pub fn sort_layers_by_name(graph: &mut SceneGraph) {
+    graph
+        .layers
+        .sort_by(|a, b| a.name().unwrap_or("").cmp(b.name().unwrap_or("")));
+}
+
+/// Ensure layers 0..count exist (the reference layer table is 32).
+pub fn ensure_layers(graph: &mut SceneGraph, count: i32) {
+    for id in 0..count {
+        if !graph.layers.iter().any(|l| l.id == id) {
+            graph.layers.push(Layer {
+                id,
+                attrs: vec![],
+                reserved: -1,
+            });
+        }
+    }
+    graph.layers.sort_by_key(|l| l.id);
+}
+
+/// Transform node ids assigned to a layer, in graph order.
+pub fn transforms_on_layer(graph: &SceneGraph, layer_id: i32) -> Vec<i32> {
+    graph
+        .nodes
+        .iter()
+        .filter_map(|n| match n {
+            Node::Transform {
+                id, layer_id: l, ..
+            } if *l == layer_id => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Rebuild raw chunks for a graph: encoded nodes, then layers.
 pub fn scene_chunks(graph: &SceneGraph) -> Vec<RawChunk> {
     let mut out: Vec<RawChunk> = graph.nodes.iter().map(encode_node).collect();
@@ -831,5 +885,53 @@ mod tests {
         if let Some(Node::Transform { frames, .. }) = g2.node(2) {
             assert_eq!(frames[0].translation[2], -1);
         }
+    }
+
+    #[test]
+    fn anim_unpack_swap_loop_and_layers() {
+        let mut g = pack_animation(3, [0, 0, 0]);
+        assert_eq!(animation_models(&g), vec![(0, 0), (1, 1), (2, 2)]);
+        // Swap frame indices 0 <-> 2 (move frame semantics).
+        assert!(swap_frame_indices(&mut g, 0, 2));
+        assert_eq!(animation_models(&g), vec![(0, 2), (1, 1), (2, 0)]);
+        assert!(!swap_frame_indices(&mut g, 0, 9));
+        // Loop toggle writes/removes _loop on the animation shape.
+        assert!(set_animation_loop(&mut g, false));
+        let loop_on = g.nodes.iter().any(|n| match n {
+            Node::Shape { attrs, .. } => dict_get(attrs, "_loop").is_some(),
+            _ => false,
+        });
+        assert!(!loop_on);
+        assert!(set_animation_loop(&mut g, true));
+        // Unpack: one leaf per model, no _f left, layers preserved.
+        let u = unpack_animation(&g);
+        assert!(animation_models(&u).is_empty());
+        assert_eq!(u.layers.len(), 32);
+        let shape_mids: Vec<i32> = u
+            .nodes
+            .iter()
+            .filter_map(|n| match n {
+                Node::Shape { models, .. } => models.first().map(|m| m.0),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shape_mids.len(), 3);
+        assert!(shape_mids.contains(&0) && shape_mids.contains(&2));
+        // Layers: colour round-trip, ensure-32, sort by name, select.
+        let mut g2 = pack_animation(1, [0, 0, 0]);
+        g2.layers.retain(|l| l.id < 2);
+        ensure_layers(&mut g2, 32);
+        assert_eq!(g2.layers.len(), 32);
+        assert!(set_layer_color(&mut g2, 1, [10, 20, 30]));
+        assert_eq!(
+            g2.layers.iter().find(|l| l.id == 1).unwrap().color(),
+            Some([10, 20, 30])
+        );
+        assert!(rename_layer(&mut g2, 0, "zeta"));
+        assert!(rename_layer(&mut g2, 1, "alpha"));
+        sort_layers_by_name(&mut g2);
+        let pos = |n: &str| g2.layers.iter().position(|l| l.name() == Some(n)).unwrap();
+        assert!(pos("alpha") < pos("zeta"));
+        assert_eq!(transforms_on_layer(&g2, 0), vec![2]);
     }
 }

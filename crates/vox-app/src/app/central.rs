@@ -306,7 +306,12 @@ impl VoxIceApp {
                                 self.status = "anim render: no animation frames".into();
                             } else {
                                 let snap_size = 256u32.min(self.prefs.render_buffer.max(64));
-                                for (fr, mid) in &anims {
+                                for (pos, (fr, mid)) in anims.iter().enumerate() {
+                                    if let Some((lo, hi)) = self.anim_range {
+                                        if pos < lo || pos > hi {
+                                            continue;
+                                        }
+                                    }
                                     if let Some(m) = self.doc.models.get(*mid as usize) {
                                         let f = self.render_current_frame(m, snap_size, 0);
                                         let p = std::path::PathBuf::from(format!("{}/anim_{fr:02}.png", self.prefs.export_dir));

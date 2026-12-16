@@ -3,23 +3,27 @@
 use super::*;
 
 impl VoxIceApp {
+    /// `.vox`/`.ice` files in a directory, sorted (project and
+    /// pattern-library lists share this reference `$/vox` listing).
+    pub(super) fn list_vox_files(dir: &str) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        matches!(p.extension().and_then(|e| e.to_str()), Some("vox" | "ice"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub(super) fn side_panel_top(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Projects (current folder)")
+        egui::CollapsingHeader::new("Projects (workspace)")
             .id_salt("projects")
             .show(ui, |ui| {
-                let mut names: Vec<PathBuf> = std::fs::read_dir(".")
-                    .map(|rd| {
-                        rd.flatten()
-                            .map(|e| e.path())
-                            .filter(|p| {
-                                matches!(
-                                    p.extension().and_then(|e| e.to_str()),
-                                    Some("vox" | "ice")
-                                )
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let dir = self.prefs.workspace_dir.clone();
+                let mut names = Self::list_vox_files(&dir);
                 names.sort();
                 let any_files = !names.is_empty();
                 for p in names {
@@ -133,6 +137,79 @@ impl VoxIceApp {
                     self.match_pattern_palette();
                 }
             });
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Ref Pattern from Object").clicked() {
+                    // s_patt 1: reference the selected object's model
+                    // (no copy) as the active pattern.
+                    let bound = vox_core::scene::parse_scene(&self.doc.raw_chunks)
+                        .ok()
+                        .and_then(|g| {
+                            let tid = self.selected_node?;
+                            let vox_core::scene::Node::Transform { child_id, .. } = g.node(tid)?
+                            else {
+                                return None;
+                            };
+                            let vox_core::scene::Node::Shape { models, .. } = g.node(*child_id)?
+                            else {
+                                return None;
+                            };
+                            models.first().map(|m| m.0 as usize)
+                        });
+                    match bound {
+                        Some(mid) => {
+                            self.pattern_model = mid;
+                            self.status = format!("pattern references model {mid}");
+                        }
+                        None => self.status = "ref pattern: select an object first".into(),
+                    }
+                }
+                if ui.button("Add Pattern to Scene").clicked() {
+                    // onewpatt: place the pattern model as a new object.
+                    let mid = self.pattern_model as i32;
+                    self.apply_scene_op("Add pattern to scene", |g| {
+                        vox_core::world::add_object(g, mid, 0, [0, 0, 0]) >= 0
+                    });
+                }
+            });
+            // Pattern preview (raycast thumbnail of the active pattern).
+            if self.pattern_tex_model != Some(self.pattern_model) {
+                if let Some(m) = self.doc.models.get(self.pattern_model).cloned() {
+                    let f = self.render_current_frame(&m, 96, 0);
+                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                        [f.width as usize, f.height as usize],
+                        &f.rgba,
+                    );
+                    self.pattern_tex = Some(ui.ctx().load_texture(
+                        "pattern_preview",
+                        img,
+                        egui::TextureOptions::default(),
+                    ));
+                    self.pattern_tex_model = Some(self.pattern_model);
+                }
+            }
+            if let Some(tex) = &self.pattern_tex {
+                ui.add(egui::Image::new((tex.id(), egui::vec2(96.0, 96.0))));
+            }
+            // Pattern library: workspace .vox/.ice files (i_patt).
+            egui::CollapsingHeader::new("Pattern Library")
+                .id_salt("pattern_library")
+                .show(ui, |ui| {
+                    let dir = self.prefs.workspace_dir.clone();
+                    let files = Self::list_vox_files(&dir);
+                    if files.is_empty() {
+                        ui.label("no pattern files in workspace");
+                    }
+                    for f in files.iter().take(64) {
+                        let label = f
+                            .file_name()
+                            .map(|x| x.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        if ui.button(label).clicked() {
+                            self.pattern_path = f.display().to_string();
+                            self.load_pattern_file_from(f);
+                        }
+                    }
+                });
         }
         if self.brush_mode == BrushMode::Marquee {
             ui.horizontal_wrapped(|ui| {

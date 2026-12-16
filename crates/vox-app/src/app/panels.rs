@@ -8,12 +8,18 @@ impl VoxIceApp {
         egui::Grid::new("palette_grid")
             .spacing([2.0, 2.0])
             .show(ui, |ui| {
-                for i in 1..=255u16 {
+                for i in 0..=255u16 {
                     let idx = i as u8;
                     let c = self.doc.palette.get(idx);
                     let col = Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a);
+                    let in_range = self
+                        .palette_range
+                        .map(|(a, b)| idx >= a.min(b) && idx <= a.max(b))
+                        .unwrap_or(false);
                     let stroke = if idx == self.selected {
                         egui::Stroke::new(2.0, Color32::from_rgb(196, 90, 46))
+                    } else if in_range {
+                        egui::Stroke::new(1.5, Color32::from_rgb(230, 200, 90))
                     } else {
                         egui::Stroke::new(0.5, Color32::from_gray(160))
                     };
@@ -23,6 +29,7 @@ impl VoxIceApp {
                         if shift {
                             match self.swap_first {
                                 Some(first) if first != idx => {
+                                    self.palette_range = Some((first.min(idx), first.max(idx)));
                                     let mut entries: Vec<[u8; 4]> = self
                                         .doc
                                         .palette
@@ -36,10 +43,12 @@ impl VoxIceApp {
                                 }
                                 _ => self.swap_first = Some(idx),
                             }
+                        } else {
+                            self.palette_range = Some((idx, idx));
                         }
                         self.selected = idx;
                     }
-                    if i % 16 == 0 {
+                    if i % 16 == 15 {
                         ui.end_row();
                     }
                 }
@@ -128,7 +137,11 @@ impl VoxIceApp {
                 self.apply_palette_entries(entries, "Mask unused colors");
             }
             if ui.button("Random").clicked() {
-                let mut state = 0x5EEDu64;
+                let mut state = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0x5EED)
+                    ^ self.doc.revision.wrapping_mul(0x9E37_79B9);
                 let mut next = || {
                     state = state
                         .wrapping_mul(6364136223846793005)
@@ -144,27 +157,52 @@ impl VoxIceApp {
         });
         ui.horizontal_wrapped(|ui| {
             if ui.button("Gradient").clicked() {
-                let from = self.doc.palette.get(self.selected);
-                let to_idx = ((self.selected as usize + 16) % 255 + 1) as u8;
-                let to = self.doc.palette.get(to_idx);
-                let mut entries: Vec<[u8; 4]> = self
-                    .doc
-                    .palette
-                    .entries()
-                    .iter()
-                    .map(|c| [c.r, c.g, c.b, c.a])
-                    .collect();
-                for step in 0..16u8 {
-                    let t = step as f32 / 15.0;
-                    let idx = ((self.selected as usize + step as usize - 1) % 255 + 1) as u8;
-                    entries[idx as usize] = [
-                        (from.r as f32 + (to.r as f32 - from.r as f32) * t).round() as u8,
-                        (from.g as f32 + (to.g as f32 - from.g as f32) * t).round() as u8,
-                        (from.b as f32 + (to.b as f32 - from.b as f32) * t).round() as u8,
-                        255,
-                    ];
+                if let Some((a, b)) = self.palette_range.filter(|(a, b)| a != b) {
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    let from = self.doc.palette.get(lo);
+                    let to = self.doc.palette.get(hi);
+                    let mut entries: Vec<[u8; 4]> = self
+                        .doc
+                        .palette
+                        .entries()
+                        .iter()
+                        .map(|c| [c.r, c.g, c.b, c.a])
+                        .collect();
+                    let steps = (hi - lo) as u32;
+                    for step in 0..=steps {
+                        let t = step as f32 / steps.max(1) as f32;
+                        let idx = lo + step as u8;
+                        entries[idx as usize] = [
+                            (from.r as f32 + (to.r as f32 - from.r as f32) * t).round() as u8,
+                            (from.g as f32 + (to.g as f32 - from.g as f32) * t).round() as u8,
+                            (from.b as f32 + (to.b as f32 - from.b as f32) * t).round() as u8,
+                            255,
+                        ];
+                    }
+                    self.apply_palette_entries(entries, "Gradient (range)");
+                } else {
+                    let from = self.doc.palette.get(self.selected);
+                    let to_idx = ((self.selected as usize + 16) % 255 + 1) as u8;
+                    let to = self.doc.palette.get(to_idx);
+                    let mut entries: Vec<[u8; 4]> = self
+                        .doc
+                        .palette
+                        .entries()
+                        .iter()
+                        .map(|c| [c.r, c.g, c.b, c.a])
+                        .collect();
+                    for step in 0..16u8 {
+                        let t = step as f32 / 15.0;
+                        let idx = ((self.selected as usize + step as usize - 1) % 255 + 1) as u8;
+                        entries[idx as usize] = [
+                            (from.r as f32 + (to.r as f32 - from.r as f32) * t).round() as u8,
+                            (from.g as f32 + (to.g as f32 - from.g as f32) * t).round() as u8,
+                            (from.b as f32 + (to.b as f32 - from.b as f32) * t).round() as u8,
+                            255,
+                        ];
+                    }
+                    self.apply_palette_entries(entries, "Gradient");
                 }
-                self.apply_palette_entries(entries, "Gradient");
             }
             ui.label("Shift+click swatch twice = swap");
             if ui.button("Select by Color").clicked() {
@@ -187,17 +225,21 @@ impl VoxIceApp {
             ui.add(
                 egui::TextEdit::singleline(&mut self.palette_path)
                     .desired_width(150.0)
-                    .hint_text("palette.png/.act"),
+                    .hint_text("palette.png/.act/.vox"),
             );
             if ui.button("Load Palette").clicked() {
                 let p = std::path::PathBuf::from(&self.palette_path);
                 match std::fs::read(&p) {
                     Ok(bytes) => {
-                        let parsed = if p.extension().and_then(|e| e.to_str()) == Some("act") {
-                            vox_formats::act::parse_act(&bytes).map_err(|e| e.to_string())
-                        } else {
-                            vox_formats::palette_png::parse_palette_png(&bytes)
-                                .map_err(|e| e.to_string())
+                        let parsed = match p.extension().and_then(|e| e.to_str()) {
+                            Some("act") => {
+                                vox_formats::act::parse_act(&bytes).map_err(|e| e.to_string())
+                            }
+                            Some("vox") => vox_formats::parse_vox(&bytes)
+                                .map(|r| r.document.palette)
+                                .map_err(|e| e.to_string()),
+                            _ => vox_formats::palette_png::parse_palette_png(&bytes)
+                                .map_err(|e| e.to_string()),
                         };
                         match parsed {
                             Ok(pal) => {
@@ -213,12 +255,24 @@ impl VoxIceApp {
             }
             if ui.button("Save Palette").clicked() {
                 let p = std::path::PathBuf::from(&self.palette_path);
-                let bytes: Option<Vec<u8>> =
-                    if p.extension().and_then(|e| e.to_str()) == Some("act") {
+                let bytes: Option<Vec<u8>> = match p.extension().and_then(|e| e.to_str()) {
+                    Some("act") => {
                         Some(vox_formats::act::palette_to_act(&self.doc.palette).to_vec())
-                    } else {
-                        vox_formats::palette_png::palette_to_png(&self.doc.palette).ok()
-                    };
+                    }
+                    Some("vox") => {
+                        let mut tmp = vox_core::Document {
+                            palette: self.doc.palette.clone(),
+                            ..Default::default()
+                        };
+                        if tmp.models.is_empty() {
+                            if let Ok(m) = vox_core::Model::new([1, 1, 1]) {
+                                tmp.models.push(m);
+                            }
+                        }
+                        Some(vox_formats::write_vox(&tmp))
+                    }
+                    _ => vox_formats::palette_png::palette_to_png(&self.doc.palette).ok(),
+                };
                 match bytes {
                     Some(b) => match std::fs::write(&p, &b) {
                         Ok(()) => self.status = format!("palette saved to {}", p.display()),
@@ -245,6 +299,25 @@ impl VoxIceApp {
                         }
                     }
                 }
+                if ui.button("Clear All Notes").clicked() {
+                    let mut cleared = true;
+                    for i in 0..32 {
+                        let cmd = Command::SetNote {
+                            index: i,
+                            text: String::new(),
+                        };
+                        if let Err(e) = vox_core::apply(&mut self.doc, &mut self.journal, &cmd) {
+                            self.status = format!("clear notes refused: {e}");
+                            cleared = false;
+                            break;
+                        }
+                    }
+                    if cleared {
+                        self.notes_buf = vec![String::new(); 32];
+                        self.status = "notes cleared".into();
+                        self.render_tex = None;
+                    }
+                }
             });
         ui.separator();
         ui.heading(self.tr("Material"));
@@ -264,6 +337,10 @@ impl VoxIceApp {
         ui.add(egui::Slider::new(&mut self.rough_v, 0.0..=1.0).text("Roughness"));
         ui.add(egui::Slider::new(&mut self.metal_v, 0.0..=1.0).text("Metallic"));
         ui.add(egui::Slider::new(&mut self.emit_v, 0.0..=10.0).text("Emit"));
+        ui.add(egui::Slider::new(&mut self.ior_v, 0.0..=2.5).text("IOR (_ior)"));
+        if self.mat_type == "_media" {
+            ui.add(egui::Slider::new(&mut self.density_v, 0.0..=1.0).text("Media density"));
+        }
         if ui.button("Apply Material").clicked() {
             self.commit_material();
         }
@@ -280,9 +357,39 @@ impl VoxIceApp {
         });
         ui.separator();
         ui.heading(self.tr("Camera"));
-        ui.add(egui::Slider::new(&mut self.camera.azimuth_deg, -180.0..=180.0).text("Yaw"));
-        ui.add(egui::Slider::new(&mut self.camera.elevation_deg, -85.0..=85.0).text("Pitch"));
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Projection:");
+            ui.selectable_value(
+                &mut self.camera.projection,
+                crate::camera::ProjMode::Perspective,
+                "Perspective",
+            );
+            ui.selectable_value(
+                &mut self.camera.projection,
+                crate::camera::ProjMode::Orthographic,
+                "Ortho",
+            );
+            ui.selectable_value(
+                &mut self.camera.projection,
+                crate::camera::ProjMode::Iso,
+                "Iso",
+            );
+        });
+        ui.add(egui::Slider::new(&mut self.camera.azimuth_deg, -180.0..=180.0).text("Yaw (dH)"));
+        ui.add(egui::Slider::new(&mut self.camera.elevation_deg, -85.0..=85.0).text("Pitch (dV)"));
         ui.add(egui::Slider::new(&mut self.camera.zoom, 0.15..=8.0).text("Zoom"));
+        ui.add(egui::Slider::new(&mut self.camera.fov_deg, 30.0..=90.0).text("FOV"));
+        ui.add(egui::Slider::new(&mut self.camera.roll_deg, -180.0..=180.0).text("Roll"));
+        ui.horizontal(|ui| {
+            ui.label("Centre:");
+            for axis in 0..3 {
+                ui.add(
+                    egui::DragValue::new(&mut self.camera.target_offset[axis])
+                        .range(-1000.0..=1000.0)
+                        .prefix(["X", "Y", "Z"][axis]),
+                );
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             if ui.button("Iso").clicked() {
                 self.camera.azimuth_deg = 45.0;
@@ -313,6 +420,8 @@ impl VoxIceApp {
         ui.horizontal(|ui| {
             if ui.button("Save Slot [7]").clicked() {
                 self.cam_slots[self.cam_slot] = Some(self.camera);
+                self.prefs.cam_slots = self.cam_slots;
+                let _ = prefs::save(&self.prefs);
                 self.status = format!("camera saved to slot {}", self.cam_slot);
             }
             if ui.button("Load Slot [8]").clicked() {
@@ -327,6 +436,12 @@ impl VoxIceApp {
         ui.heading(self.tr("Preferences"));
         ui.add(egui::Slider::new(&mut self.prefs.mesh_scale, 0.01..=1.0).text("Mesh export scale"));
         ui.checkbox(&mut self.prefs.merge_faces, "Merge faces (obj/ply)");
+        ui.checkbox(&mut self.prefs.io_cw, "Mesh export CW winding (io cw)");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.prefs.workspace_dir)
+                .desired_width(180.0)
+                .hint_text("workspace dir ($/vox)"),
+        );
         ui.add(egui::Slider::new(&mut self.prefs.ambient, 0.0..=1.0).text("Ambient"));
         ui.add(
             egui::Slider::new(&mut self.prefs.render_buffer, 256..=8192).text("Render buffer px"),
@@ -364,6 +479,9 @@ impl VoxIceApp {
             ("box", "Box mode", "B"),
             ("geo", "Line mode", "L"),
             ("select", "Select mode", "N"),
+            ("pattern", "Pattern mode", "P"),
+            ("marquee", "Marquee mode", "M"),
+            ("code", "Code (XS) mode", "C"),
         ] {
             let current = self
                 .hotkeys

@@ -1,0 +1,156 @@
+//! Render-tab frame production (raycast/PT/SDF shapes) and PNG
+//! snap saving, plus the PT edge post-pass. Extracted from ui.rs.
+
+use super::*;
+
+impl VoxIceApp {
+    pub(super) fn render_current_frame(
+        &self,
+        model: &Model,
+        size: u32,
+        seed: u64,
+    ) -> vox_render::Frame {
+        let cam = vox_render::raycast::frame_camera(model, 45.0, 35.0, 50.0);
+        if self.render_pt {
+            let opts = vox_render::PtOpts {
+                spp: self.render_spp,
+                seed: 0xC0FFEE ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                ground: self.pt_ground,
+                sun_enabled: self.pt_sun,
+                transparent_bg: self.pt_transparent,
+                ..Default::default()
+            };
+            let mut frame = vox_render::render_path(
+                model,
+                &self.doc.palette,
+                &self.doc.materials,
+                &cam,
+                size,
+                size,
+                &opts,
+            );
+            if self.pt_edge {
+                edge_darken(&mut frame);
+            }
+            return frame;
+        }
+        match self.render_shape {
+            RenderShape::Cube => vox_render::render_model(
+                model,
+                &self.doc.palette,
+                &cam,
+                size,
+                size,
+                &vox_render::raycast::RenderOpts {
+                    ambient: self.prefs.ambient,
+                    ..Default::default()
+                },
+            ),
+            RenderShape::Lego => {
+                let opts = vox_render::raycast::RenderOpts {
+                    cell_inset: 0.12,
+                    ..Default::default()
+                };
+                vox_render::render_model(model, &self.doc.palette, &cam, size, size, &opts)
+            }
+            RenderShape::MarchingCubes => {
+                let mopts = vox_formats::mesh::MeshOptions {
+                    y_up: false,
+                    ..Default::default()
+                };
+                let mesh = vox_formats::mc::marching_cubes(model, &self.doc.palette, &mopts);
+                vox_render::raster::render_mesh(
+                    &mesh.verts,
+                    &mesh.faces,
+                    &cam,
+                    size,
+                    size,
+                    [-0.45, -0.35, 0.82],
+                    0.3,
+                )
+            }
+            RenderShape::Sphere => vox_render::sdf::render_sdf(
+                model,
+                &self.doc.palette,
+                &cam,
+                size,
+                size,
+                &vox_render::raycast::RenderOpts {
+                    ambient: self.prefs.ambient,
+                    ..Default::default()
+                },
+                vox_render::sdf::SdfShape::Sphere,
+            ),
+            RenderShape::Cylinder => vox_render::sdf::render_sdf(
+                model,
+                &self.doc.palette,
+                &cam,
+                size,
+                size,
+                &vox_render::raycast::RenderOpts {
+                    ambient: self.prefs.ambient,
+                    ..Default::default()
+                },
+                vox_render::sdf::SdfShape::Cylinder,
+            ),
+        }
+    }
+
+    pub(super) fn save_frame_png(
+        &mut self,
+        frame: &vox_render::Frame,
+        path: &std::path::Path,
+        label: &str,
+    ) {
+        let Some(img) = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())
+        else {
+            self.status = "snap: frame size mismatch".into();
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match img.save(path) {
+            Ok(()) => self.status = format!("{label}: wrote {}", path.display()),
+            Err(e) => self.status = format!("{label} failed: {e}"),
+        }
+    }
+}
+
+/// Renderer `pt_b_edge` display: darken pixels on strong luminance
+/// gradients (Sobel magnitude), approximating the reference edge
+/// overlay pass in the CPU preview/snap path.
+pub(super) fn edge_darken(frame: &mut vox_render::Frame) {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    if w < 3 || h < 3 {
+        return;
+    }
+    let lum = |x: usize, y: usize| -> f32 {
+        let o = (y * w + x) * 4;
+        (frame.rgba[o] as f32 * 0.299
+            + frame.rgba[o + 1] as f32 * 0.587
+            + frame.rgba[o + 2] as f32 * 0.114)
+            / 255.0
+    };
+    let mut src = frame.rgba.clone();
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let gx = lum(x + 1, y - 1) + 2.0 * lum(x + 1, y) + lum(x + 1, y + 1)
+                - lum(x - 1, y - 1)
+                - 2.0 * lum(x - 1, y)
+                - lum(x - 1, y + 1);
+            let gy = lum(x - 1, y + 1) + 2.0 * lum(x, y + 1) + lum(x + 1, y + 1)
+                - lum(x - 1, y - 1)
+                - 2.0 * lum(x, y - 1)
+                - lum(x + 1, y - 1);
+            let mag = (gx * gx + gy * gy).sqrt();
+            if mag > 0.08 {
+                let o = (y * w + x) * 4;
+                for c in &mut src[o..o + 3] {
+                    *c = (*c as f32 * (1.0 - mag.min(1.0) * 0.85)).clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+    frame.rgba = src;
+}

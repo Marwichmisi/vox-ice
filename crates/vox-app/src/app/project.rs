@@ -1,0 +1,208 @@
+//! Project open/save, native dialogs, snap capture (extracted
+//! from app.rs; behaviour unchanged).
+
+use super::*;
+
+impl VoxIceApp {
+    pub(super) fn load_from(&mut self, path: &std::path::Path) {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.status = format!("open failed: {e}");
+                return;
+            }
+        };
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let result: Result<Document, String> = match ext.as_str() {
+            "vox" => vox_formats::parse_vox(&bytes)
+                .map(|r| r.document)
+                .map_err(|e| e.to_string()),
+            "ice" => vox_ice::read_ice(&bytes)
+                .map(|r| r.document)
+                .map_err(|e| e.to_string()),
+            _ => Err("unsupported extension (expected .vox or .ice)".into()),
+        };
+        match result {
+            Ok(doc) => {
+                self.last_saved_revision = doc.revision;
+                self.doc = doc;
+                self.journal = Journal::default();
+                self.current_path = Some(path.to_path_buf());
+                self.path_text = path.display().to_string();
+                self.render_tex = None;
+                self.status = format!(
+                    "opened {} ({} voxels)",
+                    path.display(),
+                    self.doc.voxel_total()
+                );
+            }
+            Err(e) => self.status = format!("parse failed: {e}"),
+        }
+    }
+
+    pub(super) fn doc_bytes_for(&self, path: &std::path::Path) -> Option<Vec<u8>> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        match ext.as_str() {
+            "vox" => Some(vox_formats::write_vox(&self.doc)),
+            "ice" => {
+                let ice = vox_ice::IceDocument {
+                    document: self.doc.clone(),
+                    extra_sections: vec![],
+                    warnings: vec![],
+                };
+                Some(vox_ice::write_ice(&ice))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn save_to_path(&mut self, path: &std::path::Path) {
+        let Some(bytes) = self.doc_bytes_for(path) else {
+            self.status = "save failed: extension must be .vox or .ice".into();
+            return;
+        };
+        match std::fs::write(path, &bytes) {
+            Ok(()) => {
+                self.current_path = Some(path.to_path_buf());
+                self.path_text = path.display().to_string();
+                self.last_saved_revision = self.doc.revision;
+                self.status = format!("saved {} ({} bytes)", path.display(), bytes.len());
+            }
+            Err(e) => self.status = format!("save failed: {e}"),
+        }
+    }
+
+    /// Native open dialog (Ctrl+O / Open button) via rfd (verified
+    /// via Context7; XDG Portal backend by default on Linux).
+    pub(super) fn open_dialog(&mut self) {
+        let dir = self
+            .current_path
+            .as_ref()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let picked = rfd::FileDialog::new()
+            .add_filter("Voxel project", &["vox", "ice"])
+            .set_directory(&dir)
+            .pick_file();
+        if let Some(p) = picked {
+            self.load_from(&p);
+        }
+    }
+
+    /// Native save-as dialog (Ctrl+Shift+S). Extension-less picks
+    /// default to `.vox` (the reference project extension).
+    pub(super) fn save_as_dialog(&mut self) {
+        let stem = self
+            .current_path
+            .as_ref()
+            .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "model.vox".into());
+        let dir = self
+            .current_path
+            .as_ref()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let picked = rfd::FileDialog::new()
+            .add_filter("Voxel project", &["vox", "ice"])
+            .set_directory(&dir)
+            .set_file_name(&stem)
+            .save_file();
+        if let Some(mut p) = picked {
+            if p.extension().is_none() {
+                p.set_extension("vox");
+            }
+            self.save_to_path(&p);
+        }
+    }
+
+    /// Ctrl+P `new`: fresh document, autosave discarded.
+    pub(super) fn new_project(&mut self) {
+        let _ = std::fs::remove_file("autosave.vox");
+        *self = Self::default();
+        self.status = "new document".into();
+    }
+
+    /// Ctrl+Shift+P `dup`: write `{stem}-copy.{ext}` beside the
+    /// current file and open the copy.
+    pub(super) fn duplicate_project(&mut self) {
+        let src = self
+            .current_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&self.path_text));
+        let stem = src
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "project".into());
+        let ext = src
+            .extension()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "vox".into());
+        let copy = src.with_file_name(format!("{stem}-copy.{ext}"));
+        match self.doc_bytes_for(&copy) {
+            Some(bytes) => match std::fs::write(&copy, &bytes) {
+                Ok(()) => {
+                    self.status = format!("duplicated -> {}", copy.display());
+                    self.load_from(&copy);
+                }
+                Err(e) => self.status = format!("duplicate failed: {e}"),
+            },
+            None => self.status = "duplicate: set a .vox/.ice path first".into(),
+        }
+    }
+
+    /// `snap scene` (key 6): raycast PNG of the first model.
+    pub(super) fn snap_scene_png(&mut self) {
+        if let Some(m) = self.doc.models.first().cloned() {
+            let size = self.render_size.min(self.prefs.render_buffer.max(64));
+            let f = self.render_current_frame(&m, size, 0);
+            self.save_frame_png(
+                &f,
+                std::path::Path::new(&self.prefs.export_dir)
+                    .join("snap.png")
+                    .as_path(),
+                "snap",
+            );
+        } else {
+            self.status = "snap: no model".into();
+        }
+    }
+
+    /// `snap` (Ctrl+6): screenshot of the whole window (egui).
+    pub(super) fn snap_window(&mut self, ctx: &egui::Context) {
+        let slot = self.snap_pending.clone();
+        ctx.request_screenshot(move |img: std::sync::Arc<egui::ColorImage>| {
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some((*img).clone());
+            }
+        });
+        self.status = "snap window: capturing…".into();
+    }
+
+    /// Drain a completed window screenshot into `export/window.png`.
+    pub(super) fn drain_window_snap(&mut self) {
+        let img = self.snap_pending.lock().ok().and_then(|mut g| g.take());
+        let Some(img) = img else { return };
+        let [w, h] = img.size;
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for p in &img.pixels {
+            rgba.extend_from_slice(&p.to_srgba_unmultiplied());
+        }
+        if let Some(raw) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
+            let dir = std::path::PathBuf::from(&self.prefs.export_dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join("window.png");
+            match raw.save(&path) {
+                Ok(()) => self.status = format!("snap window: wrote {}", path.display()),
+                Err(e) => self.status = format!("snap window failed: {e}"),
+            }
+        }
+    }
+}

@@ -23,6 +23,20 @@ pub struct Prefs {
     pub ambient: f32,
     /// Render framebuffer cap in pixels per side (reference buffer pref).
     pub render_buffer: u32,
+    /// Workspace directory holding project/pattern `.vox` files
+    /// (reference `$/vox` file-list root).
+    #[serde(default = "default_workspace_dir")]
+    pub workspace_dir: String,
+    /// Mesh export winding inversion (`io_*` cw option).
+    #[serde(default)]
+    pub io_cw: bool,
+    /// Persisted camera slots 0-9 (saved with slot 7 key / prefs save).
+    #[serde(default)]
+    pub cam_slots: [Option<crate::camera::OrbitCamera>; 10],
+}
+
+fn default_workspace_dir() -> String {
+    "vox".into()
 }
 
 impl Default for Prefs {
@@ -36,6 +50,9 @@ impl Default for Prefs {
             merge_faces: true,
             ambient: 0.35,
             render_buffer: 2048,
+            workspace_dir: default_workspace_dir(),
+            io_cw: false,
+            cam_slots: [None; 10],
         }
     }
 }

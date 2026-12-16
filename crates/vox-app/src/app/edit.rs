@@ -233,6 +233,11 @@ impl VoxIceApp {
 
     pub(super) fn load_pattern_file(&mut self) {
         let path = std::path::PathBuf::from(&self.pattern_path);
+        self.load_pattern_file_from(&path);
+    }
+
+    pub(super) fn load_pattern_file_from(&mut self, path: &std::path::Path) {
+        let path = path.to_path_buf();
         let Ok(bytes) = std::fs::read(&path) else {
             self.status = format!("pattern: cannot read {}", path.display());
             return;
