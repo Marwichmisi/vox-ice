@@ -197,14 +197,21 @@ pub fn parse_vox(bytes: &[u8]) -> Result<ParseReport, VoxError> {
                 // Artefact of the original writer: the first stored string is
                 // the literal chunk id "NOTE" in all 12 samples. Normalize it
                 // away (documented) instead of reproducing the bug on write.
-                let notes = if notes.first().map(|s| s.as_str()) == Some("NOTE") {
+                let mut notes = if notes.first().map(|s| s.as_str()) == Some("NOTE") {
                     warnings.push(
                         "NOTE artefact: dropped leading literal \"NOTE\" writer artefact".into(),
                     );
-                    notes.into_iter().skip(1).collect()
+                    notes.into_iter().skip(1).collect::<Vec<String>>()
                 } else {
                     notes
                 };
+                // Normalize to the format's fixed 32 note lines so a
+                // read->write->read cycle is stable (artefact removal
+                // would otherwise shrink 32 -> 31 entries).
+                notes.truncate(32);
+                while notes.len() < 32 {
+                    notes.push(String::new());
+                }
                 doc.notes = notes;
             }
             _ => {
