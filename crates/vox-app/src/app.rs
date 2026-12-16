@@ -70,6 +70,9 @@ pub struct VoxIceApp {
     anim_frame: usize,
     anim_playing: bool,
     world_mode: bool,
+    mirror_x: bool,
+    mirror_y: bool,
+    mirror_z: bool,
     selected_layer: i32,
     layer_name_buf: String,
     console_visible: bool,
@@ -132,6 +135,9 @@ impl Default for VoxIceApp {
             anim_frame: 0,
             anim_playing: false,
             world_mode: false,
+            mirror_x: false,
+            mirror_y: false,
+            mirror_z: false,
             selected_layer: 0,
             layer_name_buf: String::new(),
             console_visible: false,
@@ -393,6 +399,62 @@ impl VoxIceApp {
                 self.render_tex = None;
             }
             Err(e) => self.status = format!("material refused: {e}"),
+        }
+    }
+
+    /// Apply edits plus their mirror images across enabled mirror
+    /// planes (reference Mirror 1/2/3), as one journaled command.
+    fn apply_edit_mirrored(&mut self, midx: usize, edits: Vec<VoxelEdit>) {
+        if !(self.mirror_x || self.mirror_y || self.mirror_z) {
+            self.apply_edit(midx, edits);
+            return;
+        }
+        let Some(model) = self.doc.models.get(midx) else {
+            self.apply_edit(midx, edits);
+            return;
+        };
+        let s = model.size();
+        let mut all = edits.clone();
+        for mask in 1..8u8 {
+            if (mask & 1 != 0 && !self.mirror_x)
+                || (mask & 2 != 0 && !self.mirror_y)
+                || (mask & 4 != 0 && !self.mirror_z)
+            {
+                continue;
+            }
+            for e in &edits {
+                all.push(VoxelEdit {
+                    x: if mask & 1 != 0 {
+                        (s[0] - 1) as u8 - e.x
+                    } else {
+                        e.x
+                    },
+                    y: if mask & 2 != 0 {
+                        (s[1] - 1) as u8 - e.y
+                    } else {
+                        e.y
+                    },
+                    z: if mask & 4 != 0 {
+                        (s[2] - 1) as u8 - e.z
+                    } else {
+                        e.z
+                    },
+                    index: e.index,
+                });
+            }
+        }
+        self.apply_edit(midx, all);
+    }
+
+    fn apply_palette_entries(&mut self, entries: Vec<[u8; 4]>, label: &str) {
+        let cmd = Command::ReplacePalette { entries };
+        match vox_core::apply(&mut self.doc, &mut self.journal, &cmd) {
+            Ok(_) => {
+                self.status = format!("{label} applied");
+                self.synced_selected = 0;
+                self.render_tex = None;
+            }
+            Err(e) => self.status = format!("{label} refused: {e}"),
         }
     }
 
@@ -683,7 +745,7 @@ impl VoxIceApp {
                     true,
                     model.size(),
                 );
-                self.apply_edit(midx, edits);
+                self.apply_edit_mirrored(midx, edits);
                 return;
             }
             BrushMode::GeoLine => {
@@ -694,7 +756,7 @@ impl VoxIceApp {
                     }
                     Some(a) => {
                         let edits = vox_core::ops::line_edits(a, cell, paint_index, model.size());
-                        self.apply_edit(midx, edits);
+                        self.apply_edit_mirrored(midx, edits);
                     }
                 }
                 return;
@@ -716,7 +778,7 @@ impl VoxIceApp {
                     paint_index,
                     model.size(),
                 );
-                self.apply_edit(midx, edits);
+                self.apply_edit_mirrored(midx, edits);
                 return;
             }
             BrushMode::Select => {
@@ -749,7 +811,7 @@ impl VoxIceApp {
                     self.tool == Tool::Erase,
                     model.size(),
                 );
-                self.apply_edit(midx, edits);
+                self.apply_edit_mirrored(midx, edits);
                 return;
             }
             BrushMode::Marquee => {
@@ -789,7 +851,7 @@ impl VoxIceApp {
                 }
             }
         };
-        self.apply_edit(midx, vec![edit]);
+        self.apply_edit_mirrored(midx, vec![edit]);
     }
 }
 
@@ -872,6 +934,22 @@ impl eframe::App for VoxIceApp {
                 } else if !self.path_text.is_empty() {
                     let p = PathBuf::from(&self.path_text);
                     self.save_to_path(&p);
+                }
+            }
+            if ctrl {
+                let (kc, kv, kx) = ui.ctx().input(|i| {
+                    (
+                        i.key_pressed(egui::Key::C),
+                        i.key_pressed(egui::Key::V),
+                        i.key_pressed(egui::Key::X),
+                    )
+                });
+                if kc {
+                    self.copy_selection();
+                } else if kv {
+                    self.paste_clipboard();
+                } else if kx {
+                    self.cut_selection();
                 }
             }
             // Tool keys T/R/G and palette stepping 1/2 (model context).
@@ -1046,6 +1124,11 @@ impl eframe::App for VoxIceApp {
                     ui.radio_value(&mut self.tool, Tool::Erase, "Erase [R]");
                     ui.radio_value(&mut self.tool, Tool::Paint, "Paint [G]");
                     ui.checkbox(&mut self.world_mode, "World Edit (click selects object)");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.mirror_x, "Mirror X");
+                        ui.checkbox(&mut self.mirror_y, "Mirror Y");
+                        ui.checkbox(&mut self.mirror_z, "Mirror Z");
+                    });
                     ui.label("Brush mode:");
                     ui.horizontal_wrapped(|ui| {
                         ui.selectable_value(&mut self.brush_mode, BrushMode::Vox, "Vox [V]");
@@ -1144,6 +1227,72 @@ impl eframe::App for VoxIceApp {
                         }
                         if ui.button("Hull").clicked() {
                             self.apply_transform("Hull", vox_core::transform::hull);
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        let midx = self.selection_model;
+                        let prim = |ui: &mut egui::Ui, app: &mut Self, label: &str, kind: &str| {
+                            if ui.button(label).clicked() {
+                                let Some(m) = app.doc.models.get(midx).cloned() else {
+                                    return;
+                                };
+                                let s = m.size();
+                                let center =
+                                    [s[0] as f32 / 2.0, s[1] as f32 / 2.0, s[2] as f32 / 2.0];
+                                let idx = app.selected;
+                                let edits = match kind {
+                                    "elli" => vox_core::ops::ellipsoid_edits(
+                                        center,
+                                        [s[0] as f32 / 4.0, s[1] as f32 / 4.0, s[2] as f32 / 4.0],
+                                        idx,
+                                        s,
+                                    ),
+                                    "cyli" => vox_core::ops::cylinder_edits(
+                                        center,
+                                        2,
+                                        (s[0].min(s[1]) as f32) / 4.0,
+                                        idx,
+                                        s,
+                                    ),
+                                    "pyra" => vox_core::ops::pyramid_edits(
+                                        [center[0], center[1]],
+                                        0.5,
+                                        (s[0].min(s[1]) as f32) / 3.0,
+                                        s[2] as f32 * 0.8,
+                                        idx,
+                                        s,
+                                    ),
+                                    "cone" => vox_core::ops::cone_edits(
+                                        [center[0], center[1]],
+                                        0.5,
+                                        (s[0].min(s[1]) as f32) / 3.0,
+                                        s[2] as f32 * 0.8,
+                                        idx,
+                                        s,
+                                    ),
+                                    _ => vox_core::ops::noise_edits(
+                                        &m,
+                                        7,
+                                        (app.brush_size * 2) as f32,
+                                        0.6,
+                                        idx,
+                                    ),
+                                };
+                                app.apply_edit(midx, edits);
+                            }
+                        };
+                        prim(ui, self, "Ellipsoid", "elli");
+                        prim(ui, self, "Cylinder", "cyli");
+                        prim(ui, self, "Pyramid", "pyra");
+                        prim(ui, self, "Cone", "cone");
+                        prim(ui, self, "Noise", "noise");
+                        if ui.button("Maze").clicked() {
+                            let idx = self.selected;
+                            let midx2 = self.selection_model;
+                            self.apply_transform_on(midx2, "maze", |m| {
+                                vox_core::ops::maze_model(m.size(), 42, idx)
+                                    .map_err(vox_core::transform::TransformError::from)
+                            });
                         }
                     });
                     ui.separator();
@@ -1523,6 +1672,91 @@ impl eframe::App for VoxIceApp {
                         if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
                             self.picker_color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
                             self.commit_picker();
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        for i in 0..4 {
+                            if ui.button(format!("Pal{i}")).clicked() {
+                                let pal = vox_core::palette::generated_palettes()[i].clone();
+                                let entries: Vec<[u8; 4]> =
+                                    pal.entries().iter().map(|c| [c.r, c.g, c.b, c.a]).collect();
+                                self.apply_palette_entries(entries, &format!("Palette {i}"));
+                            }
+                        }
+                        if ui.button("Sort Hue").clicked() {
+                            let mut entries: Vec<[u8; 4]> = self
+                                .doc
+                                .palette
+                                .entries()
+                                .iter()
+                                .enumerate()
+                                .skip(1)
+                                .map(|(_, c)| [c.r, c.g, c.b, c.a])
+                                .collect();
+                            let hue = |e: &[u8; 4]| -> f32 {
+                                let (r, g, b) = (
+                                    e[0] as f32 / 255.0,
+                                    e[1] as f32 / 255.0,
+                                    e[2] as f32 / 255.0,
+                                );
+                                let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+                                if mx == mn || e[3] == 0 {
+                                    return 999.0;
+                                }
+                                let d = mx - mn;
+                                if mx == r {
+                                    (60.0 * ((g - b) / d) % 360.0 + 360.0) % 360.0
+                                } else if mx == g {
+                                    60.0 * ((b - r) / d) + 120.0
+                                } else {
+                                    60.0 * ((r - g) / d) + 240.0
+                                }
+                            };
+                            entries.sort_by(|a, b| {
+                                hue(a)
+                                    .partial_cmp(&hue(b))
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            let mut full = vec![[0u8; 4]];
+                            full.extend(entries);
+                            self.apply_palette_entries(full, "Palette sort by hue");
+                        }
+                        if ui.button("Mask Unused").clicked() {
+                            let mut used = [false; 256];
+                            for m in &self.doc.models {
+                                for v in m.voxels() {
+                                    used[v.index as usize] = true;
+                                }
+                            }
+                            let entries: Vec<[u8; 4]> = self
+                                .doc
+                                .palette
+                                .entries()
+                                .iter()
+                                .enumerate()
+                                .map(|(i, c)| {
+                                    if i > 0 && !used[i] {
+                                        [0, 0, 0, 0]
+                                    } else {
+                                        [c.r, c.g, c.b, c.a]
+                                    }
+                                })
+                                .collect();
+                            self.apply_palette_entries(entries, "Mask unused colors");
+                        }
+                        if ui.button("Random").clicked() {
+                            let mut state = 0x5EEDu64;
+                            let mut next = || {
+                                state = state
+                                    .wrapping_mul(6364136223846793005)
+                                    .wrapping_add(1442695040888963407);
+                                (state >> 33) as u8
+                            };
+                            let mut entries = vec![[0u8; 4]];
+                            for _ in 1..256 {
+                                entries.push([next(), next(), next(), 255]);
+                            }
+                            self.apply_palette_entries(entries, "Random palette");
                         }
                     });
                     egui::CollapsingHeader::new("Palette Notes")

@@ -43,6 +43,8 @@ pub enum Command {
     },
     /// Set palette note line `index` (0..32).
     SetNote { index: usize, text: String },
+    /// Replace the whole 256-entry palette (exactly 256 RGBA quads).
+    ReplacePalette { entries: Vec<[u8; 4]> },
     /// Fill the inclusive axis-aligned box `min..=max` with `index`
     /// (0 = erase the box).
     FillBox {
@@ -83,6 +85,8 @@ pub enum ApplyError {
     BadMaterialId(u16),
     #[error("note index {0} out of range 0..32")]
     BadNoteIndex(usize),
+    #[error("palette needs exactly 256 entries, got {0}")]
+    BadPaletteLen(usize),
     #[error(transparent)]
     Model(#[from] ModelError),
 }
@@ -103,6 +107,7 @@ pub struct JournalEntry {
     added_model: Option<usize>,
     removed_model: Option<(usize, crate::Model)>,
     material_before: Option<(usize, crate::Material)>,
+    palette_replace_before: Option<crate::Palette>,
     notes_before: Option<Vec<String>>,
     pub revision_before: u64,
 }
@@ -152,6 +157,11 @@ impl Journal {
 }
 
 fn revert(doc: &mut Document, entry: &JournalEntry) {
+    if let Some(old) = &entry.palette_replace_before {
+        doc.palette = old.clone();
+        doc.revision = entry.revision_before;
+        return;
+    }
     if let Some((slot, old)) = &entry.material_before {
         if let Some(m) = doc.materials.get_mut(*slot) {
             *m = old.clone();
@@ -218,6 +228,7 @@ pub fn apply(
         scene_before: None,
         added_model: None,
         material_before: None,
+        palette_replace_before: None,
         notes_before: None,
         removed_model: None,
         revision_before: doc.revision,
@@ -275,6 +286,12 @@ pub fn apply(
                 }
             }
             entry.scene_before = Some(doc.raw_chunks.clone());
+        }
+        Command::ReplacePalette { entries } => {
+            if entries.len() != 256 {
+                return Err(ApplyError::BadPaletteLen(entries.len()));
+            }
+            entry.palette_replace_before = Some(doc.palette.clone());
         }
         Command::SetMaterial { id, .. } => {
             if !(1..=256).contains(id) {
@@ -400,6 +417,22 @@ fn apply_inner(doc: &mut Document, command: &Command) -> Result<usize, ApplyErro
             let changed = if rebuilt == doc.raw_chunks { 0 } else { 1 };
             doc.raw_chunks = rebuilt;
             Ok(changed)
+        }
+        Command::ReplacePalette { entries } => {
+            if entries.len() != 256 {
+                return Err(ApplyError::BadPaletteLen(entries.len()));
+            }
+            let mut arr = [crate::Rgba::TRANSPARENT; 256];
+            for (i, e) in entries.iter().enumerate() {
+                arr[i] = crate::Rgba::new(e[0], e[1], e[2], e[3]);
+            }
+            let new_pal = crate::Palette::from_entries(arr);
+            if new_pal == doc.palette {
+                Ok(0)
+            } else {
+                doc.palette = new_pal;
+                Ok(1)
+            }
         }
         Command::SetMaterial { id, props } => {
             if !(1..=256).contains(id) {

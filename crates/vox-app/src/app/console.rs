@@ -59,6 +59,47 @@ impl VoxIceApp {
         }
     }
 
+    /// Copy selection (or all occupied voxels) of the selection model.
+    pub fn copy_selection(&mut self) {
+        let midx = self.selection_model;
+        let Some(model) = self.doc.models.get(midx).cloned() else {
+            return;
+        };
+        let coords: Vec<(u8, u8, u8)> = if self.selection.is_empty() {
+            model.voxels().map(|v| (v.x, v.y, v.z)).collect()
+        } else {
+            self.selection.iter().copied().collect()
+        };
+        self.clipboard = coords
+            .iter()
+            .filter_map(|&(x, y, z)| {
+                model
+                    .get(x as u32, y as u32, z as u32)
+                    .ok()
+                    .filter(|&i| i != 0)
+                    .map(|index| VoxelEdit { x, y, z, index })
+            })
+            .collect();
+        self.status = format!("copied {} voxel(s)", self.clipboard.len());
+    }
+
+    pub fn cut_selection(&mut self) {
+        self.copy_selection();
+        let edits: Vec<VoxelEdit> = self
+            .clipboard
+            .iter()
+            .map(|e| VoxelEdit { index: 0, ..*e })
+            .collect();
+        let midx = self.selection_model;
+        self.apply_edit(midx, edits);
+    }
+
+    pub fn paste_clipboard(&mut self) {
+        let edits = self.clipboard.clone();
+        let midx = self.selection_model;
+        self.apply_edit(midx, edits);
+    }
+
     pub fn exec_console(&mut self, line: &str) {
         let parts: Vec<&str> = line.split_whitespace().collect();
         let Some(cmd) = parts.first() else { return };
@@ -128,43 +169,9 @@ impl VoxIceApp {
                 }
                 self.status = format!("selection: {} voxel(s)", self.selection.len());
             }
-            "copy" | "cut" | "paste" => {
-                let Some(model) = self.doc.models.get(midx).cloned() else {
-                    return;
-                };
-                match *cmd {
-                    "copy" | "cut" => {
-                        let coords: Vec<(u8, u8, u8)> = if self.selection.is_empty() {
-                            model.voxels().map(|v| (v.x, v.y, v.z)).collect()
-                        } else {
-                            self.selection.iter().copied().collect()
-                        };
-                        self.clipboard = coords
-                            .iter()
-                            .filter_map(|&(x, y, z)| {
-                                model
-                                    .get(x as u32, y as u32, z as u32)
-                                    .ok()
-                                    .filter(|&i| i != 0)
-                                    .map(|index| VoxelEdit { x, y, z, index })
-                            })
-                            .collect();
-                        self.status = format!("copied {} voxel(s)", self.clipboard.len());
-                        if *cmd == "cut" {
-                            let edits: Vec<VoxelEdit> = self
-                                .clipboard
-                                .iter()
-                                .map(|e| VoxelEdit { index: 0, ..*e })
-                                .collect();
-                            self.apply_edit(midx, edits);
-                        }
-                    }
-                    _ => {
-                        let edits = self.clipboard.clone();
-                        self.apply_edit(midx, edits);
-                    }
-                }
-            }
+            "copy" => self.copy_selection(),
+            "cut" => self.cut_selection(),
+            "paste" => self.paste_clipboard(),
             "zero" => {
                 if let Some(m) = self.doc.models.get(midx) {
                     let size = m.size();

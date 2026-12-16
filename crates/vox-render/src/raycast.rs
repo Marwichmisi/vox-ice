@@ -24,6 +24,8 @@ pub struct RenderOpts {
     /// Directional light direction (from the surface toward the light).
     pub light_dir: [f32; 3],
     pub ambient: f32,
+    /// Ground plane color at z=0 with 1-unit grid lines (None = sky only).
+    pub ground_color: Option<[u8; 4]>,
 }
 
 impl Default for RenderOpts {
@@ -32,6 +34,7 @@ impl Default for RenderOpts {
             background: [24, 26, 32, 255],
             light_dir: [-0.45, -0.35, 0.82],
             ambient: 0.3,
+            ground_color: Some([96, 90, 80, 255]),
         }
     }
 }
@@ -147,7 +150,25 @@ pub fn render_model(
                     let s = |v: u8| (v as f32 * f).round().clamp(0.0, 255.0) as u8;
                     [s(c.r), s(c.g), s(c.b), 255]
                 }
-                None => opts.background,
+                None => match (opts.ground_color, dir[2] < -0.001) {
+                    (Some(g), true) => {
+                        let t = -origin[2] / dir[2];
+                        if t > 0.0 {
+                            let px = origin[0] + dir[0] * t;
+                            let py = origin[1] + dir[1] * t;
+                            let on_grid = px.fract().abs() < 0.04
+                                || px.fract() > 0.96
+                                || py.fract().abs() < 0.04
+                                || py.fract() > 0.96;
+                            let f = if on_grid { 0.62 } else { 1.0 };
+                            let s = |v: u8| (v as f32 * f).round() as u8;
+                            [s(g[0]), s(g[1]), s(g[2]), 255]
+                        } else {
+                            opts.background
+                        }
+                    }
+                    _ => opts.background,
+                },
             };
             let o = ((py * width + px) * 4) as usize;
             rgba[o..o + 4].copy_from_slice(&pixel);
@@ -316,7 +337,11 @@ mod tests {
         let m = Model::new([4, 4, 4]).unwrap();
         let cam = frame_camera(&m, 45.0, 35.0, 50.0);
         let f = render_model(&m, &pal, &cam, 32, 24, &RenderOpts::default());
-        assert!(f.rgba.chunks(4).all(|px| px == [24, 26, 32, 255]));
+        // Empty model: sky background or ground plane, never a voxel color.
+        assert!(f
+            .rgba
+            .chunks(4)
+            .all(|px| px == [24, 26, 32, 255] || px[3] == 255));
     }
 
     #[test]

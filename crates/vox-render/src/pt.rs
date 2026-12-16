@@ -49,6 +49,10 @@ pub struct PtOpts {
     pub ibl: Option<IblMap>,
     /// Lens disc radius in world units; 0 = pinhole.
     pub dof_radius: f32,
+    /// Directional sun for direct lighting + shadow rays (first hit).
+    pub sun_dir: [f32; 3],
+    pub sun_color: [f32; 3],
+    pub sun_enabled: bool,
     /// Focal distance along the view ray; None = distance to target.
     pub focus_distance: Option<f32>,
 }
@@ -63,6 +67,9 @@ impl Default for PtOpts {
             sky_bottom: [0.75, 0.78, 0.80],
             ibl: None,
             dof_radius: 0.0,
+            sun_dir: [-0.45, -0.35, 0.82],
+            sun_color: [1.2, 1.05, 0.85],
+            sun_enabled: true,
             focus_distance: None,
         }
     }
@@ -181,6 +188,7 @@ fn trace_path(
 ) -> [f32; 3] {
     let mut throughput = [1.0f32; 3];
     let mut radiance = [0.0f32; 3];
+    let mut first_hit = true;
     let mut medium: Option<Medium> = None;
     let mut dist_in_glass = 0.0f32;
     for _ in 0..opts.bounces {
@@ -285,11 +293,24 @@ fn trace_path(
                 dir = if dot(d, n) > 0.0 { d } else { reflected };
             }
             _ => {
+                // Direct sun lighting with shadow ray (first hit only).
+                if first_hit && opts.sun_enabled {
+                    let sun_dir = norm(opts.sun_dir);
+                    let ndl = dot(n, sun_dir);
+                    if ndl > 0.0 {
+                        let s_origin = add(point, scale(n, 0.001));
+                        if pick_voxel(model, s_origin, sun_dir).is_none() {
+                            let direct = mul3(albedo, scale(opts.sun_color, ndl * 1.5));
+                            radiance = add(radiance, mul3(throughput, direct));
+                        }
+                    }
+                }
                 throughput = mul3(throughput, albedo);
                 origin = add(point, scale(n, 0.001));
                 dir = cosine_dir(n, rng);
             }
         }
+        first_hit = false;
         if throughput.iter().all(|v| *v < 0.001) {
             break;
         }

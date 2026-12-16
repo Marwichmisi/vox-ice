@@ -162,6 +162,25 @@ pub fn repeat_axis(m: &Model, axis: usize, n: u32) -> Result<Model, TransformErr
     Ok(out)
 }
 
+/// Shear: offset coordinate `into` by `factor * coord[from]`, rounded
+/// to nearest integer, clipped to the model (the `shear` tool).
+pub fn shear(m: &Model, from: usize, into: usize, factor: f32) -> Result<Model, TransformError> {
+    let s = m.size();
+    let mut out = Model::new(s)?;
+    for v in m.voxels() {
+        let c = [v.x as i32, v.y as i32, v.z as i32];
+        let mut o = c;
+        o[into] = (c[into] as f32 + factor * c[from] as f32).round() as i32;
+        if o.iter()
+            .zip(s)
+            .all(|(&val, max)| val >= 0 && (val as u32) < max)
+        {
+            out.set(o[0] as u32, o[1] as u32, o[2] as u32, v.index)?;
+        }
+    }
+    Ok(out)
+}
+
 /// Dilation by one 6-neighbour step (`dil` tool): empty cells adjacent
 /// to an occupied voxel become occupied (first neighbour in +x,-x,+y,-y,
 /// +z,-z order wins, deterministically).
@@ -315,6 +334,15 @@ mod tests {
         let mut small = Model::new([3, 3, 3]).unwrap();
         small.set(1, 1, 1, 7).unwrap();
         assert_eq!(dilate(&small).unwrap().voxel_count(), 7);
+    }
+
+    #[test]
+    fn shear_shifts_and_clips() {
+        let m = asym();
+        let sh = shear(&m, 0, 1, 1.0).unwrap();
+        // voxel (1,2,3) gains +1 in y per x: x=1 -> y=3 (out of sy=3? y max 2 -> clipped)
+        assert_eq!(sh.voxel_count(), 1); // only (0,0,0) survives the clip
+        assert_eq!(sh.get(0, 0, 0).unwrap(), 5);
     }
 
     #[test]

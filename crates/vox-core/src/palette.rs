@@ -135,6 +135,58 @@ impl Palette {
     }
 }
 
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    (
+        ((r + m) * 255.0).round() as u8,
+        ((g + m) * 255.0).round() as u8,
+        ((b + m) * 255.0).round() as u8,
+    )
+}
+
+/// Four built-in starter palettes (computed, no external assets):
+/// 0 rainbow sweep, 1 grayscale, 2 warm earth, 3 cool depths.
+pub fn generated_palettes() -> [Palette; 4] {
+    let mut out = [
+        Palette::default(),
+        Palette::default(),
+        Palette::default(),
+        Palette::default(),
+    ];
+    for i in 1..=255u16 {
+        let t = i as f32 / 255.0;
+        let (r, g, b) = hsl_to_rgb(t * 360.0, 0.65, 0.55);
+        out[0].set(i as u8, Rgba::new(r, g, b, 255));
+        let v = ((1.0 - t) * 255.0).round() as u8;
+        out[1].set(i as u8, Rgba::new(v, v, v, 255));
+        let lerp = |a: f32, b: f32| (a + (b - a) * t).round() as u8;
+        out[2].set(
+            i as u8,
+            Rgba::new(lerp(58.0, 244.0), lerp(38.0, 230.0), lerp(28.0, 200.0), 255),
+        );
+        out[3].set(
+            i as u8,
+            Rgba::new(lerp(18.0, 191.0), lerp(52.0, 227.0), lerp(86.0, 234.0), 255),
+        );
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
