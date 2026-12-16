@@ -51,6 +51,8 @@ pub struct PaintOpts {
     pub ao: bool,
     /// Distance fade toward the background at the viewport edge.
     pub fade: bool,
+    /// World-unit rulers along the viewport bottom/left edges.
+    pub ruler: bool,
     /// Model index treated as the active (foreground) model.
     pub active_model: usize,
     /// Current voxel selection, highlighted on the active model.
@@ -70,6 +72,7 @@ impl Default for PaintOpts {
             shadow: false,
             ao: false,
             fade: false,
+            ruler: true,
             active_model: 0,
             selection: None,
         }

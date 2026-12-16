@@ -59,66 +59,7 @@ impl VoxIceApp {
                     );
                 }
             }
-            ui.add(
-                egui::DragValue::new(&mut self.turntable_frames)
-                    .range(1..=720)
-                    .prefix("TT frames"),
-            );
-            ui.add(egui::Slider::new(&mut self.turntable_angle_deg, 1.0..=90.0).text("TT angle"));
-            ui.checkbox(&mut self.turntable_blur, "TT motion blur");
-            if ui
-                .button(format!("Turntable {}", self.turntable_frames))
-                .clicked()
-            {
-                if let Some(m) = self.doc.models.first().cloned() {
-                    let mut last = String::new();
-                    let snap_size = 256u32.min(self.prefs.render_buffer.max(64));
-                    let frames = self.turntable_frames;
-                    let step = self.turntable_angle_deg;
-                    for i in 0..frames {
-                        let az = i as f32 * step;
-                        let render_at = |azimuth: f32| {
-                            let cam = vox_render::raycast::frame_camera(&m, azimuth, 20.0, 50.0);
-                            vox_render::render_model(
-                                &m,
-                                &self.doc.palette,
-                                &cam,
-                                snap_size,
-                                snap_size,
-                                &vox_render::raycast::RenderOpts {
-                                    ambient: self.prefs.ambient,
-                                    ..Default::default()
-                                },
-                            )
-                        };
-                        let f = if self.turntable_blur && frames > 1 {
-                            // Motion blur: average the temporal
-                            // neighbours of this frame's azimuth.
-                            let a = render_at(az - step * 0.5);
-                            let b = render_at(az + step * 0.5);
-                            let mut mixed = a;
-                            for (dst, src) in mixed.rgba.iter_mut().zip(&b.rgba) {
-                                *dst = ((*dst as u16 + *src as u16) / 2) as u8;
-                            }
-                            mixed
-                        } else {
-                            render_at(az)
-                        };
-                        let p = std::path::PathBuf::from(format!(
-                            "{}/turntable_{i:02}.png",
-                            self.prefs.export_dir
-                        ));
-                        if let Some(img) =
-                            image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone())
-                        {
-                            let _ = std::fs::create_dir_all(&self.prefs.export_dir);
-                            let _ = img.save(&p);
-                            last = p.display().to_string();
-                        }
-                    }
-                    self.status = format!("turntable: wrote {frames} frames, last {last}");
-                }
-            }
+            self.turntable_panel(ui);
             if ui.button("Render Anim").clicked() {
                 let anims = vox_core::scene::parse_scene(&self.doc.raw_chunks)
                     .map(|g| vox_core::world::animation_models(&g))
@@ -127,6 +68,7 @@ impl VoxIceApp {
                     self.status = "anim render: no animation frames".into();
                 } else {
                     let snap_size = 256u32.min(self.prefs.render_buffer.max(64));
+                    let mut written = 0usize;
                     for (pos, (fr, mid)) in anims.iter().enumerate() {
                         if let Some((lo, hi)) = self.anim_range {
                             if pos < lo || pos > hi {
@@ -143,11 +85,13 @@ impl VoxIceApp {
                                 image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone())
                             {
                                 let _ = std::fs::create_dir_all(&self.prefs.export_dir);
-                                let _ = img.save(&p);
+                                if img.save(&p).is_ok() {
+                                    written += 1;
+                                }
                             }
                         }
                     }
-                    self.status = format!("anim render: wrote {} frame(s)", anims.len());
+                    self.status = format!("anim render: wrote {written} frame(s)");
                 }
             }
         });
@@ -188,6 +132,55 @@ impl VoxIceApp {
                 ui.checkbox(&mut self.pt_edge, "Edges");
                 ui.checkbox(&mut self.pt_translucent, "Translucent shadow");
                 ui.checkbox(&mut self.pt_sparse, "Sparse volume");
+                ui.checkbox(&mut self.oidn_auto, "OIDN auto");
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Bounces (-1 = inf):");
+                ui.add(
+                    egui::DragValue::new(&mut self.pt_bounces)
+                        .range(0..=64)
+                        .prefix("all"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.pt_diffuse_bounces)
+                        .range(-1..=64)
+                        .prefix("diff"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.pt_specular_bounces)
+                        .range(-1..=64)
+                        .prefix("spec"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.pt_scatter_bounces)
+                        .range(-1..=64)
+                        .prefix("scat"),
+                );
+                ui.label("Projection:");
+                ui.selectable_value(
+                    &mut self.pt_projection,
+                    vox_render::ProjMode::Perspective,
+                    "Persp",
+                );
+                ui.selectable_value(
+                    &mut self.pt_projection,
+                    vox_render::ProjMode::Stereographic,
+                    "Stereo",
+                );
+                ui.selectable_value(
+                    &mut self.pt_projection,
+                    vox_render::ProjMode::Panorama,
+                    "Pano",
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::Slider::new(&mut self.pt_expo, 0.05..=4.0).text("Expo"));
+                ui.add(egui::Slider::new(&mut self.pt_vignette, 0.0..=1.0).text("Vignette"));
+                ui.add(egui::Slider::new(&mut self.pt_gamma, 0.1..=4.0).text("Gamma"));
+                ui.checkbox(&mut self.pt_aces, "ACES");
+                if self.render_shape != RenderShape::Cube {
+                    ui.label("(PT ignores render shapes — raycast only)");
+                }
             });
         }
         // Progressive PT accumulation (R-01): each frame adds
@@ -200,11 +193,24 @@ impl VoxIceApp {
             RenderShape::Cylinder => 4,
             RenderShape::Clay => 5,
         };
-        let cur_key = (self.doc.revision, shape_disc, self.render_size);
+        let sky_disc = match self.sky_mode {
+            vox_render::SkyMode::Gradient => 0u64,
+            vox_render::SkyMode::Uniform => 1,
+            vox_render::SkyMode::Atmosphere => 2,
+        };
+        let light_hash = (self.sun_pitch_deg.to_bits() as u64)
+            ^ ((self.sun_yaw_deg.to_bits() as u64) << 21)
+            ^ ((self.sun_radius_deg.to_bits() as u64) << 42)
+            ^ (sky_disc << 17)
+            ^ ((self.render_spp as u64) << 7)
+            ^ ((self.pt_bounces as u64) << 29)
+            ^ ((self.pt_expo.to_bits() as u64) << 3);
+        let cur_key = (self.doc.revision, shape_disc, self.render_size, light_hash);
         if self.pt_key != Some(cur_key) {
             self.pt_key = Some(cur_key);
             self.pt_accum = None;
             self.pt_passes = 0;
+            self.pt_auto_done = false;
             self.render_tex = None;
         }
         if self.render_pt && self.pt_playing && self.pt_passes < 256 {
@@ -238,11 +244,39 @@ impl VoxIceApp {
                 }
                 self.pt_passes += 1;
                 if self.pt_passes.is_multiple_of(4) || self.pt_passes >= 256 {
-                    let display: Vec<[f32; 4]> = accum
+                    let mut display: Vec<[f32; 4]> = accum
                         .iter()
                         .zip(&hdr)
                         .map(|(c, h)| [c[0], c[1], c[2], h[3]])
                         .collect();
+                    if self.oidn_auto && !self.pt_auto_done && self.pt_passes >= 256 {
+                        self.pt_auto_done = true;
+                        let resolved = vox_render::denoise_plugin::resolve_plugin(
+                            &vox_render::denoise_plugin::plugin_dir(),
+                            "intel_oidn",
+                        )
+                        .or_else(|| {
+                            std::path::Path::new("intel_oidn.dll")
+                                .is_file()
+                                .then(|| std::path::PathBuf::from("intel_oidn.dll"))
+                        });
+                        match resolved {
+                            Some(path)
+                                if vox_render::denoise_plugin::denoise_oidn(
+                                    &mut display,
+                                    size,
+                                    size,
+                                    &path,
+                                ) =>
+                            {
+                                self.status = format!("oidn auto: denoised via {}", path.display());
+                            }
+                            _ => {
+                                self.status =
+                                    "oidn auto: plugin unavailable, kept raw accumulation".into();
+                            }
+                        }
+                    }
                     let mut frame = vox_render::apply_film(&display, size, size, &opts);
                     if self.pt_edge {
                         crate::app::render_frame::edge_darken(&mut frame);

@@ -300,3 +300,35 @@ fn console_world_commands_copy_paste_and_astep() {
     app2.exec_console("cmd undo");
     app2.exec_console("cmd redo");
 }
+
+#[test]
+fn screen_pixel_sampling_scales_and_clamps() {
+    use super::project::sample_screen_pixel;
+    let img = egui::ColorImage::new(
+        [2, 2],
+        vec![
+            egui::Color32::from_rgb(10, 20, 30),
+            egui::Color32::from_rgb(40, 50, 60),
+            egui::Color32::from_rgb(70, 80, 90),
+            egui::Color32::from_rgb(100, 110, 120),
+        ],
+    );
+    assert_eq!(
+        sample_screen_pixel(&img, egui::pos2(0.2, 0.2), 1.0),
+        Some(egui::Color32::from_rgb(10, 20, 30))
+    );
+    assert_eq!(
+        sample_screen_pixel(&img, egui::pos2(1.9, 0.2), 1.0),
+        Some(egui::Color32::from_rgb(40, 50, 60))
+    );
+    // Retina scale: logical (0.6, 0.6) at ppp 2 -> physical (1, 1).
+    assert_eq!(
+        sample_screen_pixel(&img, egui::pos2(0.6, 0.6), 2.0),
+        Some(egui::Color32::from_rgb(100, 110, 120))
+    );
+    // Clamped to the corner pixel.
+    assert_eq!(
+        sample_screen_pixel(&img, egui::pos2(99.0, 99.0), 1.0),
+        Some(egui::Color32::from_rgb(100, 110, 120))
+    );
+}

@@ -161,6 +161,24 @@ enum Cmd {
         /// Hide ground grid lines (ground plane still shaded).
         #[arg(long)]
         no_ground_grid: bool,
+        /// Film exposure multiplier.
+        #[arg(long, default_value_t = 1.0)]
+        expo: f32,
+        /// Vignette strength 0..1.
+        #[arg(long, default_value_t = 0.0)]
+        vignette: f32,
+        /// ACES filmic tonemapping (else gamma curve).
+        #[arg(long)]
+        aces: bool,
+        /// Gamma for the non-ACES film curve.
+        #[arg(long, default_value_t = 2.2)]
+        gamma: f32,
+        /// Depth-of-field focus distance (default: to target).
+        #[arg(long)]
+        focus: Option<f32>,
+        /// Linear luminance clamp (0 = off).
+        #[arg(long, default_value_t = 0.0)]
+        clamp: f32,
         /// OIDN plugin name/path (e.g. intel_oidn) run after HDR
         /// accumulation; falls back to the bilateral approximation.
         #[arg(long)]

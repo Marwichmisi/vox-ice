@@ -35,6 +35,12 @@ pub(super) struct RenderPtArgs {
     pub(super) translucent: bool,
     pub(super) no_ground: bool,
     pub(super) no_ground_grid: bool,
+    pub(super) expo: f32,
+    pub(super) vignette: f32,
+    pub(super) aces: bool,
+    pub(super) gamma: f32,
+    pub(super) focus: Option<f32>,
+    pub(super) clamp: f32,
     pub(super) denoise_plugin: Option<String>,
 }
 
@@ -78,6 +84,12 @@ pub(super) fn cmd_render_pt(args: RenderPtArgs) -> Result<()> {
         translucent,
         no_ground,
         no_ground_grid,
+        expo,
+        vignette,
+        aces,
+        gamma,
+        focus,
+        clamp,
         denoise_plugin,
     } = args;
     let size = cap_photo(size);
@@ -133,6 +145,12 @@ pub(super) fn cmd_render_pt(args: RenderPtArgs) -> Result<()> {
         translucent_shadow: translucent,
         ground: !no_ground,
         ground_grid: !no_ground_grid,
+        expo,
+        vignette,
+        aces,
+        gamma,
+        clamp,
+        focus_distance: focus,
         ..Default::default()
     };
     let frame = if let Some(plugin) = &denoise_plugin {

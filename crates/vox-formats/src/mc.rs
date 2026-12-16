@@ -55,15 +55,6 @@ const EDGES: [(usize, usize); 12] = [
     (3, 7),
 ];
 
-fn map_point(p: [f32; 3], y_up: bool) -> [f32; 3] {
-    let [x, y, z] = p;
-    if y_up {
-        [x, z, -y]
-    } else {
-        [x, y, z]
-    }
-}
-
 /// Marching-cubes triangle mesh in voxel space (positions unscaled,
 /// z-up; `opts` axis/scale applied only by the PLY formatter).
 pub struct McMesh {
@@ -201,8 +192,9 @@ fn fmt_g(x: f32) -> String {
 /// same convention as the OBJ exporter; the reference `io_mc` default is
 /// Z-up (`XYZ`), so CLI callers pass `y_up: false` for MC. Face winding
 /// in the file follows the reference rule (§3.4): effective-CW 0
-/// (`opts.cw == false`, both axis mappings here are proper rotations)
-/// writes each face reversed; `opts.cw == true` writes soup order.
+/// (`opts.cw == false` with a proper axis map) writes each face
+/// reversed; `opts.eff_flip()` (cw XOR axis handedness) selects
+/// soup order.
 pub fn export_mc_ply(model: &Model, palette: &Palette, opts: &MeshOptions) -> String {
     let mesh = marching_cubes(model, palette, opts);
     let mut ply =
@@ -212,7 +204,7 @@ pub fn export_mc_ply(model: &Model, palette: &Palette, opts: &MeshOptions) -> St
     ply.push_str(&format!("element face {}\n", mesh.faces.len()));
     ply.push_str("property list uchar int vertex_index\nend_header\n");
     for (p, col) in &mesh.verts {
-        let mp = map_point(*p, opts.y_up);
+        let mp = opts.eff_axis().apply_f32(*p);
         ply.push_str(&format!(
             "{} {} {} {} {} {}\n",
             fmt_g(mp[0] * opts.scale),
@@ -224,7 +216,7 @@ pub fn export_mc_ply(model: &Model, palette: &Palette, opts: &MeshOptions) -> St
         ));
     }
     for f in &mesh.faces {
-        if opts.cw {
+        if opts.eff_flip() {
             ply.push_str(&format!("3 {} {} {}\n", f[0], f[1], f[2]));
         } else {
             ply.push_str(&format!("3 {} {} {}\n", f[2], f[1], f[0]));

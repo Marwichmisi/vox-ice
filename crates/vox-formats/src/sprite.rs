@@ -108,4 +108,20 @@ mod tests {
         assert_eq!(m.get(0, 0, 1).unwrap(), 1); // top row -> z=1
         assert_eq!(pal.get(1), Rgba::new(255, 0, 0, 255));
     }
+
+    #[test]
+    fn jpeg_sprite_imports_opaque() {
+        use image::{DynamicImage, ImageFormat};
+        let mut img = image::RgbaImage::new(3, 2);
+        img.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        img.put_pixel(2, 1, image::Rgba([0, 0, 255, 255]));
+        let mut buf: Vec<u8> = Vec::new();
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut buf), ImageFormat::Jpeg)
+            .unwrap();
+        let mut pal = Palette::default();
+        let m = parse_sprite(&buf, ImageFormat::Jpeg, &mut pal).unwrap();
+        assert_eq!(m.size(), [3, 1, 2]);
+        assert_eq!(m.voxel_count(), 6, "JPEG has no alpha: all pixels opaque");
+    }
 }

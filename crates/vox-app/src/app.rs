@@ -40,6 +40,7 @@ mod shortcuts_model;
 mod shortcuts_world;
 mod side;
 mod timeline;
+mod turntable;
 mod types;
 mod ui;
 mod world_clip;
@@ -142,6 +143,13 @@ pub struct VoxIceApp {
     /// Denoised frame produced by the console `denoise exec`,
     /// drained into `render_tex` by the next UI frame.
     denoise_pending: Option<vox_render::Frame>,
+    /// Screen-pipette state: armed after Alt+click on a swatch (or
+    /// the Pick Screen button) until the next click samples the
+    /// captured window screenshot (PA-02; OS-desktop sampling is
+    /// not available through egui/wgpu — deviation D-05).
+    screen_pick_armed: bool,
+    screen_shot: std::sync::Arc<std::sync::Mutex<Option<egui::ColorImage>>>,
+    hex_buf: String,
     /// Persistent XS RNG state (reference VoxelShader command object;
     /// advanced once per shader apply, REA 09 §5).
     xs_rand_state: [u32; 4],
@@ -171,7 +179,18 @@ pub struct VoxIceApp {
     pt_accum: Option<Vec<[f32; 3]>>,
     pt_passes: u32,
     pt_playing: bool,
-    pt_key: Option<(u64, u8, u32)>,
+    pt_key: Option<(u64, u8, u32, u64)>,
+    pt_bounces: u32,
+    pt_diffuse_bounces: i32,
+    pt_specular_bounces: i32,
+    pt_scatter_bounces: i32,
+    pt_expo: f32,
+    pt_vignette: f32,
+    pt_aces: bool,
+    pt_gamma: f32,
+    pt_projection: vox_render::ProjMode,
+    oidn_auto: bool,
+    pt_auto_done: bool,
     last_saved_revision: u64,
     last_autosave: Option<std::time::Instant>,
 }
@@ -281,6 +300,9 @@ impl Default for VoxIceApp {
             turntable_blur: false,
             snap_pending: std::sync::Arc::new(std::sync::Mutex::new(None)),
             denoise_pending: None,
+            screen_pick_armed: false,
+            screen_shot: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            hex_buf: String::new(),
             xs_rand_state: vox_core::xs::XS_RAND_SEED,
             selected_layer: 0,
             layer_name_buf: String::new(),
@@ -309,6 +331,17 @@ impl Default for VoxIceApp {
             pt_passes: 0,
             pt_playing: false,
             pt_key: None,
+            pt_bounces: 4,
+            pt_diffuse_bounces: -1,
+            pt_specular_bounces: -1,
+            pt_scatter_bounces: -1,
+            pt_expo: 1.0,
+            pt_vignette: 0.0,
+            pt_aces: false,
+            pt_gamma: 2.2,
+            pt_projection: vox_render::ProjMode::Perspective,
+            oidn_auto: false,
+            pt_auto_done: false,
             last_saved_revision: 0,
             last_autosave: None,
         };

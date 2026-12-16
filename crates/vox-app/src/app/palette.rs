@@ -26,8 +26,21 @@ impl VoxIceApp {
                     };
                     let cell = egui::Button::new("").fill(col).stroke(stroke).small();
                     if ui.add_sized([13.0, 13.0], cell).clicked() {
-                        let shift = ui.ctx().input(|i| i.modifiers.shift);
-                        if shift {
+                        let mods = ui.ctx().input(|i| i.modifiers);
+                        let shift = mods.shift;
+                        if mods.alt && !mods.ctrl {
+                            // Pick Screen Color [ALT] (PA-02).
+                            self.selected = idx;
+                            let ctx = ui.ctx().clone();
+                            self.arm_screen_pick(&ctx);
+                        } else if mods.ctrl && mods.alt {
+                            // Gradient [CTRL+ALT]: range anchor -> idx.
+                            let anchor =
+                                self.palette_range.map(|(a, _)| a).unwrap_or(self.selected);
+                            self.palette_range = Some((anchor, idx));
+                            self.selected = idx;
+                            self.gradient_over_range();
+                        } else if shift || mods.ctrl {
                             match self.swap_first {
                                 Some(first) if first != idx => {
                                     self.palette_range = Some((first.min(idx), first.max(idx)));
@@ -65,6 +78,55 @@ impl VoxIceApp {
             if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
                 self.picker_color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
                 self.commit_picker();
+            }
+            if ui.button("Pick Screen").clicked() {
+                let ctx = ui.ctx().clone();
+                self.arm_screen_pick(&ctx);
+            }
+            if self.screen_pick_armed {
+                ui.spinner();
+            }
+        });
+        ui.horizontal(|ui| {
+            let mut rgb = [
+                self.picker_color.r(),
+                self.picker_color.g(),
+                self.picker_color.b(),
+            ];
+            let mut changed = false;
+            for ch in 0..3 {
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut rgb[ch])
+                            .range(0..=255)
+                            .prefix(["R", "G", "B"][ch]),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            }
+            if changed {
+                self.picker_color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                self.commit_picker();
+            }
+            let hex_resp = ui.add(
+                egui::TextEdit::singleline(&mut self.hex_buf)
+                    .desired_width(70.0)
+                    .hint_text("RRGGBB"),
+            );
+            if hex_resp.lost_focus() {
+                let text = self.hex_buf.trim().trim_start_matches('#');
+                if text.len() == 6 {
+                    if let Ok(v) = u32::from_str_radix(text, 16) {
+                        self.picker_color = Color32::from_rgb(
+                            ((v >> 16) & 0xFF) as u8,
+                            ((v >> 8) & 0xFF) as u8,
+                            (v & 0xFF) as u8,
+                        );
+                        self.commit_picker();
+                    }
+                }
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -158,29 +220,8 @@ impl VoxIceApp {
         });
         ui.horizontal_wrapped(|ui| {
             if ui.button("Gradient").clicked() {
-                if let Some((a, b)) = self.palette_range.filter(|(a, b)| a != b) {
-                    let (lo, hi) = (a.min(b), a.max(b));
-                    let from = self.doc.palette.get(lo);
-                    let to = self.doc.palette.get(hi);
-                    let mut entries: Vec<[u8; 4]> = self
-                        .doc
-                        .palette
-                        .entries()
-                        .iter()
-                        .map(|c| [c.r, c.g, c.b, c.a])
-                        .collect();
-                    let steps = (hi - lo) as u32;
-                    for step in 0..=steps {
-                        let t = step as f32 / steps.max(1) as f32;
-                        let idx = lo + step as u8;
-                        entries[idx as usize] = [
-                            (from.r as f32 + (to.r as f32 - from.r as f32) * t).round() as u8,
-                            (from.g as f32 + (to.g as f32 - from.g as f32) * t).round() as u8,
-                            (from.b as f32 + (to.b as f32 - from.b as f32) * t).round() as u8,
-                            255,
-                        ];
-                    }
-                    self.apply_palette_entries(entries, "Gradient (range)");
+                if self.palette_range.map(|(a, b)| a != b).unwrap_or(false) {
+                    self.gradient_over_range();
                 } else {
                     let from = self.doc.palette.get(self.selected);
                     let to_idx = ((self.selected as usize + 16) % 255 + 1) as u8;
@@ -205,7 +246,7 @@ impl VoxIceApp {
                     self.apply_palette_entries(entries, "Gradient");
                 }
             }
-            ui.label("Shift+click swatch twice = swap");
+            ui.label("Ctrl swap · Ctrl+Alt gradient · Alt screen pick");
             if ui.button("Select by Color").clicked() {
                 let midx = self.selection_model;
                 if let Some(m) = self.doc.models.get(midx) {
@@ -356,5 +397,35 @@ impl VoxIceApp {
                 self.material_reset();
             }
         });
+    }
+
+    /// Gradient across the current palette range, endpoints kept
+    /// (reference `pal grad`).
+    pub(super) fn gradient_over_range(&mut self) {
+        let Some((a, b)) = self.palette_range.filter(|(a, b)| a != b) else {
+            return;
+        };
+        let (lo, hi) = (a.min(b), a.max(b));
+        let from = self.doc.palette.get(lo);
+        let to = self.doc.palette.get(hi);
+        let mut entries: Vec<[u8; 4]> = self
+            .doc
+            .palette
+            .entries()
+            .iter()
+            .map(|c| [c.r, c.g, c.b, c.a])
+            .collect();
+        let steps = (hi - lo) as u32;
+        for step in 0..=steps {
+            let t = step as f32 / steps.max(1) as f32;
+            let idx = lo + step as u8;
+            entries[idx as usize] = [
+                (from.r as f32 + (to.r as f32 - from.r as f32) * t).round() as u8,
+                (from.g as f32 + (to.g as f32 - from.g as f32) * t).round() as u8,
+                (from.b as f32 + (to.b as f32 - from.b as f32) * t).round() as u8,
+                255,
+            ];
+        }
+        self.apply_palette_entries(entries, "Gradient (range)");
     }
 }

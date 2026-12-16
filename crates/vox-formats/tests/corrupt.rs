@@ -95,3 +95,77 @@ fn ice_corruptions_reject_cleanly() {
         "CRC should catch nearly all payload flips ({rejected}/100)"
     );
 }
+
+#[test]
+fn other_importers_reject_garbage_and_truncations() {
+    use vox_core::Palette;
+    let garbage = vec![0xABu8; 64];
+    // Pure garbage must be an Err (not a panic, not a silent Ok).
+    // ACT has no magic (raw palette bytes), so garbage is accepted
+    // as palette data by design — asserted only for non-panic.
+    let _ = vox_formats::act::parse_act(&garbage);
+    assert!(vox_formats::qb::parse_qb(&garbage).is_err(), "qb garbage");
+    assert!(
+        vox_formats::xraw::parse_xraw(&garbage).is_err(),
+        "xraw garbage"
+    );
+    assert!(
+        vox_formats::slab::parse_slab(&garbage).is_err(),
+        "slab garbage"
+    );
+    assert!(
+        vox_formats::hdr::parse_hdr(&garbage).is_err(),
+        "hdr garbage"
+    );
+    assert!(
+        vox_formats::palette_png::parse_palette_png(&garbage).is_err(),
+        "palette png garbage"
+    );
+
+    // Truncated valid files: never panic.
+    let mut doc = Document::default();
+    let mut m = Model::new([4, 4, 4]).unwrap();
+    m.set(1, 1, 1, 9).unwrap();
+    doc.models.push(m.clone());
+    let pal = Palette::default();
+    let valid_qb = vox_formats::qb::write_qb(&doc);
+    let valid_xraw = vox_formats::xraw::write_xraw(&m, &pal);
+    let valid_slab = vox_formats::slab::write_slab(&m, &pal);
+    for (name, bytes, parse) in [
+        (
+            "qb",
+            &valid_qb,
+            &parse_qb_any as &dyn Fn(&[u8]) -> Result<(), String>,
+        ),
+        ("xraw", &valid_xraw, &parse_xraw_any),
+        ("slab", &valid_slab, &parse_slab_any),
+    ] {
+        for cut in [
+            0usize,
+            3,
+            bytes.len() / 3,
+            bytes.len() / 2,
+            bytes.len().saturating_sub(1),
+        ] {
+            let slice = bytes[..cut].to_vec();
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || parse(&slice)));
+            assert!(r.is_ok(), "{name} truncated at {cut} panicked");
+        }
+    }
+}
+
+fn parse_qb_any(b: &[u8]) -> Result<(), String> {
+    vox_formats::qb::parse_qb(b)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+fn parse_xraw_any(b: &[u8]) -> Result<(), String> {
+    vox_formats::xraw::parse_xraw(b)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+fn parse_slab_any(b: &[u8]) -> Result<(), String> {
+    vox_formats::slab::parse_slab(b)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}

@@ -202,6 +202,62 @@ impl VoxIceApp {
         self.status = "snap window: capturing…".into();
     }
 
+    /// Arm the screen pipette: capture the window, sample the
+    /// next click's pixel into the picker (reference
+    /// "Pick Screen Color [ALT]" / "Pick Color from Screen [Drag]").
+    pub(super) fn arm_screen_pick(&mut self, ctx: &egui::Context) {
+        let slot = self.screen_shot.clone();
+        ctx.request_screenshot(move |img: std::sync::Arc<egui::ColorImage>| {
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some((*img).clone());
+            }
+        });
+        self.screen_pick_armed = true;
+        self.status = "pick screen: click a color…".into();
+    }
+
+    /// Complete an armed screen pick on the next primary click.
+    pub(super) fn drain_screen_pick(&mut self, ctx: &egui::Context) {
+        if !self.screen_pick_armed {
+            return;
+        }
+        let img = self
+            .screen_shot
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().cloned());
+        let Some(img) = img else { return };
+        let (clicked, pos) = ctx.input(|i| {
+            let clicked = i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::PointerButton {
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    }
+                )
+            });
+            (clicked, i.pointer.interact_pos())
+        });
+        if !clicked {
+            return;
+        }
+        let Some(pos) = pos else { return };
+        self.screen_pick_armed = false;
+        if let Ok(mut g) = self.screen_shot.lock() {
+            *g = None;
+        }
+        match sample_screen_pixel(&img, pos, ctx.pixels_per_point()) {
+            Some(c) => {
+                self.picker_color = c;
+                self.commit_picker();
+                self.status = format!("screen pick: #{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
+            }
+            None => self.status = "screen pick: no pixel at cursor".into(),
+        }
+    }
+
     /// Drain a completed window screenshot into `export/window.png`.
     pub(super) fn drain_window_snap(&mut self) {
         let img = self.snap_pending.lock().ok().and_then(|mut g| g.take());
@@ -221,4 +277,20 @@ impl VoxIceApp {
             }
         }
     }
+}
+
+/// Sample a window-screenshot pixel at logical pointer `pos`
+/// (scaled by `ppp`, clamped to the image). Pure helper for tests.
+pub(super) fn sample_screen_pixel(
+    img: &egui::ColorImage,
+    pos: egui::Pos2,
+    ppp: f32,
+) -> Option<egui::Color32> {
+    let [w, h] = img.size;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let x = ((pos.x * ppp) as i32).clamp(0, w as i32 - 1) as usize;
+    let y = ((pos.y * ppp) as i32).clamp(0, h as i32 - 1) as usize;
+    img.pixels.get(y * w + x).copied()
 }

@@ -72,6 +72,7 @@ impl VoxIceApp {
             ui.checkbox(&mut self.paint_opts.wireframe, "Wireframe");
             ui.checkbox(&mut self.paint_opts.constant_shading, "Constant");
             ui.checkbox(&mut self.paint_opts.axes, "Axes");
+            ui.checkbox(&mut self.paint_opts.ruler, "Ruler");
             ui.checkbox(&mut self.paint_opts.bg_objects, "BG Objects");
             ui.checkbox(&mut self.paint_opts.shadow, "Shadow");
             ui.checkbox(&mut self.paint_opts.ao, "AO");

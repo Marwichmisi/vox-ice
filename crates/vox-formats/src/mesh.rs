@@ -23,8 +23,12 @@ use merge::{collect_quads, merge_quads};
 #[derive(Clone, Copy, Debug)]
 pub struct MeshOptions {
     pub scale: f32,
-    /// true = `XZ-Y` (Y-up), false = `XYZ` (Z-up).
+    /// true = `XZ-Y` (Y-up), false = `XYZ` (Z-up). Legacy switch;
+    /// overridden by `axis` when set.
     pub y_up: bool,
+    /// Explicit axis map (reference `axis` key). `None` falls back
+    /// to the `y_up` legacy mapping.
+    pub axis: Option<AxisMap>,
     /// true = clockwise winding (reference `cw = 1`).
     pub cw: bool,
     /// true = export model-local coordinates (ignore scene transforms);
@@ -38,15 +42,125 @@ pub struct MeshOptions {
     pub merge_faces: bool,
 }
 
+/// Axis permutation + signs for mesh export (reference `axis`
+/// key: up to three axis letters X/Y/Z, each with an optional
+/// `-`/`+` prefix, e.g. `XZ-Y`). Improper maps (det < 0) flip
+/// face winding, XORed with the `cw` option like the reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AxisMap {
+    pub perm: [usize; 3],
+    pub sign: [i32; 3],
+}
+
+impl AxisMap {
+    /// Identity (`XYZ`).
+    pub fn xyz() -> Self {
+        Self {
+            perm: [0, 1, 2],
+            sign: [1, 1, 1],
+        }
+    }
+
+    /// Y-up (`XZ-Y`): the historical `y_up` mapping.
+    pub fn xz_y() -> Self {
+        Self {
+            perm: [0, 2, 1],
+            sign: [1, 1, -1],
+        }
+    }
+
+    /// Parse the reference axis syntax (`XZ-Y`, `xyz`, `-ZXY`...).
+    /// Exactly three distinct axis letters are required.
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut perm = [usize::MAX; 3];
+        let mut sign = [1i32; 3];
+        let mut out = 0usize;
+        let mut cur_sign = 1i32;
+        for c in s.chars() {
+            match c {
+                '-' => cur_sign = -1,
+                '+' => cur_sign = 1,
+                _ => {
+                    let idx = match c.to_ascii_uppercase() {
+                        'X' => 0,
+                        'Y' => 1,
+                        'Z' => 2,
+                        _ => return None,
+                    };
+                    if out >= 3 || perm.contains(&idx) {
+                        return None;
+                    }
+                    perm[out] = idx;
+                    sign[out] = cur_sign;
+                    out += 1;
+                    cur_sign = 1;
+                }
+            }
+        }
+        if out != 3 {
+            return None;
+        }
+        Some(Self { perm, sign })
+    }
+
+    /// True when the map reverses handedness (det < 0).
+    pub fn is_improper(&self) -> bool {
+        let mut inversions = 0u32;
+        for i in 0..3 {
+            for j in i + 1..3 {
+                if self.perm[i] > self.perm[j] {
+                    inversions += 1;
+                }
+            }
+        }
+        let perm_sign = if inversions.is_multiple_of(2) { 1 } else { -1 };
+        let sign_prod = self.sign[0] * self.sign[1] * self.sign[2];
+        perm_sign * sign_prod < 0
+    }
+
+    pub fn apply_i32(self, p: [i32; 3]) -> [i32; 3] {
+        [
+            self.sign[0] * p[self.perm[0]],
+            self.sign[1] * p[self.perm[1]],
+            self.sign[2] * p[self.perm[2]],
+        ]
+    }
+
+    pub fn apply_f32(self, p: [f32; 3]) -> [f32; 3] {
+        [
+            self.sign[0] as f32 * p[self.perm[0]],
+            self.sign[1] as f32 * p[self.perm[1]],
+            self.sign[2] as f32 * p[self.perm[2]],
+        ]
+    }
+}
+
 impl Default for MeshOptions {
     fn default() -> Self {
         Self {
             scale: 0.1,
             y_up: true,
+            axis: None,
             cw: false,
             local_space: false,
             merge_faces: true,
         }
+    }
+}
+
+impl MeshOptions {
+    /// Effective axis map: explicit `axis`, else legacy `y_up`.
+    pub fn eff_axis(&self) -> AxisMap {
+        self.axis.unwrap_or(if self.y_up {
+            AxisMap::xz_y()
+        } else {
+            AxisMap::xyz()
+        })
+    }
+
+    /// Effective face-winding flip: `cw` XOR axis handedness.
+    pub fn eff_flip(&self) -> bool {
+        self.cw ^ self.eff_axis().is_improper()
     }
 }
 
@@ -218,7 +332,7 @@ pub fn export_obj(doc: &Document, name: &str, opts: &MeshOptions) -> (String, St
             quads
         };
         for mut q in quads {
-            maybe_flip(&mut q.corners, opts.cw);
+            maybe_flip(&mut q.corners, opts.eff_flip());
             // Transform normal by rotation, then axis-map.
             let nd = [
                 item.rot[0][0] * q.normal[0]
@@ -231,7 +345,7 @@ pub fn export_obj(doc: &Document, name: &str, opts: &MeshOptions) -> (String, St
                     + item.rot[2][1] * q.normal[1]
                     + item.rot[2][2] * q.normal[2],
             ];
-            let nkey = map_point(nd, opts.y_up);
+            let nkey = opts.eff_axis().apply_i32(nd);
             let normal_id = match normals.get(&nkey) {
                 Some(&id) => id,
                 None => {
@@ -257,7 +371,7 @@ pub fn export_obj(doc: &Document, name: &str, opts: &MeshOptions) -> (String, St
                         + item.rot[2][2] * corner[2]
                         + item.trans[2],
                 ];
-                let key = map_point(world, opts.y_up);
+                let key = opts.eff_axis().apply_i32(world);
                 ids[i] = match verts.get(&key) {
                     Some(&id) => id,
                     None => {
@@ -304,10 +418,10 @@ pub fn export_ply(doc: &Document, opts: &MeshOptions) -> String {
             quads
         };
         for mut q in quads {
-            maybe_flip(&mut q.corners, opts.cw);
+            maybe_flip(&mut q.corners, opts.eff_flip());
             let mut ids = [0usize; 4];
             for (i, corner) in q.corners.iter().enumerate() {
-                let key = (map_point(*corner, opts.y_up), q.index);
+                let key = (opts.eff_axis().apply_i32(*corner), q.index);
                 let id = *verts.entry(key).or_insert_with(|| {
                     let c = doc.palette.get(q.index);
                     let (x, y, z) = fmt_coord(key.0, false, opts.scale);

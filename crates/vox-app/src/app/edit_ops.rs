@@ -147,6 +147,7 @@ impl VoxIceApp {
 
     pub(super) fn commit_picker(&mut self) {
         let c = self.picker_color;
+        self.hex_buf = format!("{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
         let cmd = Command::SetPalette {
             index: self.selected,
             rgba: [c.r(), c.g(), c.b(), c.a()],

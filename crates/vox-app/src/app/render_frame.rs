@@ -24,6 +24,15 @@ impl VoxIceApp {
             translucent_shadow: self.pt_translucent,
             sparse_volume: self.pt_sparse,
             transparent_bg: self.pt_transparent,
+            bounces: self.pt_bounces,
+            diffuse_bounces: clamp_lobe(self.pt_diffuse_bounces),
+            specular_bounces: clamp_lobe(self.pt_specular_bounces),
+            scatter_bounces: clamp_lobe(self.pt_scatter_bounces),
+            expo: self.pt_expo,
+            vignette: self.pt_vignette,
+            aces: self.pt_aces,
+            gamma: self.pt_gamma,
+            projection: self.pt_projection,
             ..Default::default()
         }
     }
@@ -186,4 +195,13 @@ pub(super) fn edge_darken(frame: &mut vox_render::Frame) {
         }
     }
     frame.rgba = src;
+}
+
+/// App bounce-budget encoding: -1 (or any negative) = unlimited.
+pub(super) fn clamp_lobe(v: i32) -> u32 {
+    if v < 0 {
+        u32::MAX
+    } else {
+        v.min(64) as u32
+    }
 }

@@ -64,4 +64,25 @@ mod tests {
             assert!(img.pixels.iter().all(|p| p.iter().all(|v| v.is_finite())));
         }
     }
+
+    #[test]
+    fn synthetic_flat_rgbe_decodes_exact_values() {
+        // Flat (non-RLE) Radiance scanlines for width < 8:
+        // value = mantissa * 2^(e-136); (128,64,32,129) -> (1.0, 0.5, 0.25).
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n");
+        for _ in 0..2 {
+            for _ in 0..4 {
+                bytes.extend_from_slice(&[128, 64, 32, 129]);
+            }
+        }
+        let img = parse_hdr(&bytes).expect("flat RGBE must decode");
+        assert_eq!((img.width, img.height), (4, 2));
+        assert_eq!(img.pixels.len(), 8);
+        for px in &img.pixels {
+            assert!((px[0] - 1.0).abs() < 1e-6, "r {px:?}");
+            assert!((px[1] - 0.5).abs() < 1e-6, "g {px:?}");
+            assert!((px[2] - 0.25).abs() < 1e-6, "b {px:?}");
+        }
+    }
 }

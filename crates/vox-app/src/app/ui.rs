@@ -47,6 +47,7 @@ impl eframe::App for VoxIceApp {
             }
         }
         self.drain_window_snap();
+        self.drain_screen_pick(ui.ctx());
         if let Some(f) = self.denoise_pending.take() {
             let img = egui::ColorImage::from_rgba_unmultiplied(
                 [f.width as usize, f.height as usize],

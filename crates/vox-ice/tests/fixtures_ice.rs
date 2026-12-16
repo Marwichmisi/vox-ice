@@ -4,10 +4,8 @@
 
 #[test]
 fn fixtures_survive_ice_round_trip() {
-    let Ok(dir) = std::env::var("VOX_FIXTURES_DIR") else {
-        eprintln!("VOX_FIXTURES_DIR unset — skipping");
-        return;
-    };
+    let dir = std::env::var("VOX_FIXTURES_DIR")
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata").to_string());
     let mut checked = 0usize;
     for entry in std::fs::read_dir(&dir).unwrap().flatten() {
         let path = entry.path();
