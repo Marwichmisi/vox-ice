@@ -661,11 +661,12 @@ mod tests {
         let elli = ellipsoid_edits([4.0, 4.0, 4.0], [2.0, 1.0, 1.0], 5, [9, 9, 9]);
         assert!(elli.len() >= 7);
         let cyl = cylinder_edits([4.0, 4.0, 4.0], 2, 1.0, 5, [9, 9, 9]);
-        // Cylinder along z: every layer, disc of radius 1 (5 cells) each.
-        assert_eq!(cyl.len(), 45);
+        // Cylinder along z: every layer; centre (4,4) sits between voxel
+        // centres, so the radius-1 disc holds 4 cells per layer.
+        assert_eq!(cyl.len(), 36);
         assert!(cyl
             .iter()
-            .all(|v| (v.x as i32 - 4).pow(2) + (v.y as i32 - 4).pow(2) <= 1));
+            .all(|v| (v.x as f32 + 0.5 - 4.0).powi(2) + (v.y as f32 + 0.5 - 4.0).powi(2) <= 1.0));
         let pyr = pyramid_edits([4.0, 4.0], 0.0, 3.0, 4.0, 5, [9, 9, 9]);
         assert!(pyr.len() > 10);
         let cone = cone_edits([4.0, 4.0], 0.0, 3.0, 4.0, 5, [9, 9, 9]);
