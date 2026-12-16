@@ -1,0 +1,243 @@
+# Matrice de parité — MagicaVoxel 0.99.7.1 → Vox Ice
+
+## Méthode de mesure (définition avant implémentation)
+
+- **Inventaire** : chaque fonctionnalité auditable de la source (menus, outils, panneaux,
+  raccourcis, modes, import/export, préférences, comportements implicites déductibles des
+  `.ui`, `hotkey.txt`, config, chunks VOX, RTTI et documentation officielle).
+- **Poids** : critique = 5 (le cœur de l’outil ; doit être à 100 %) · important = 2 · mineur = 1.
+- **Score pondéré** = Σ(poids × statut) / Σ(poids), statut ∈ {0 absent, 0.5 partiel documenté, 1 complet testé}.
+- **Exigence** : score ≥ 0,97 **et** toutes les lignes critiques à 1,0. Tout écart volontaire
+  (amélioration ou impossibilité) est une ligne « écart documenté » avec justification — jamais
+  un statut gonflé.
+- **Preuve par ligne** : test automatisé nommé (unitaire/intégration/CLI) ou capture si l’UI est
+  en cause. Comparaison de résultats sur fixtures communes (les 12 `.vox` samples + fixtures
+  générées) avec tolérances : voxels/palette/objets **exact**, rendus tolérance image documentée
+  par ligne (le path-tracer ne prétend pas à l’octet-identique vs GPU OpenGL d’origine).
+- L’apparence (DA) est **hors score** : Vox Ice a sa propre identité. Les comportements,
+  raccourcis, formats et résultats sont **dans** le score.
+
+## Matrice (statut initial : tout « à faire » — le score ne monte que par preuves)
+
+Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
+
+### Projet & fichiers (critique sauf mention)
+| ID | Fonctionnalité | Poids | Statut | Test cible |
+|---|---|---|---|
+| P-01 | Nouveau / dupliquer / supprimer (trash) projet | 5 | 0,5 | | T-projet |
+| P-02 | Ouvrir / enregistrer / enregistrer-sous (Ctrl+O/S/Shift+S, Ctrl+P/Shift+P) | 5 | 0,5 | | T-projet |
+| P-03 | Drag & drop : ouvrir / importer projet / importer modèle | 2 | 0,5 | | T-drop |
+| P-04 | Liste projets du workspace (`$/vox`) | 2 | 0,5 | | T-projet |
+| P-05 | Sauvegarde auto + récupération après plantage (amélioration S1) | 2 | 0,5 | | T-autosave |
+| P-06 | Undo/redo global (Ctrl+Z/Y/Shift+Z, boutons, ≥ parité profondeur) | 5 | 1,0 | | T-undo |
+
+### Éditeur modèle (critique)
+| ID | Fonctionnalité | Poids | Statut | Test cible |
+|---|---|---|---|
+| M-01 | Modes vox/face/box/geo(line,square,circle)/code/pattern + raccourcis V/F/B/L/C/P | 5 | 0,5 | | T-brush-modes |
+| M-02 | Types attach/erase/paint + temporaires Maj, pipette Alt | 5 | 0,5 | | T-brush-types |
+| M-03 | Tailles de brosse (1–64 vox, cube/sphere, 2D/3D) +/- et Ctrl+Alt+drag | 2 | 0,5 | | T-brush-size |
+| M-04 | Mirror XYZ + Axis XYZ (1/2/3, Ctrl+1/2/3) | 5 | 0,5 | | T-mirror |
+| M-05 | Sélections marquee/brush/box, région (couleur/connectée 4-8), remove/replace | 5 | 0,5 | | T-select |
+| M-06 | Presse-papiers voxels copy/cut/paste | 5 | 0,5 | | T-clipboard |
+| M-07 | Outils modèle : full/fill/zero/rev/x2/xh | 5 | 0,5 | | T-model-basic |
+| M-08 | Transforms modèle : rot90/flip/loop/scale/shear/rot/repeat + gizmo xform (move/scale/wrap/rotate) | 5 | 0,5 | | T-model-xform |
+| M-09 | Modify : mir/dia, prim(elli/cyli/pyra/cone), maze, noise, fractal, flood hull/fill, mask, tex | 5 | 0,5 | | T-model-modify |
+| M-10 | Resize modèle (`size`, shrink/fit) | 2 | 0,5 | | T-model-resize |
+| M-11 | Display modèle : edge/frame/grid/bg-objects/wireframe/shadow/AO/constant/fade + couleurs | 2 | 0,5 | | T-display |
+
+### Éditeur monde (critique)
+| ID | Fonctionnalité | Poids | Statut | Test cible |
+|---|---|---|---|
+| W-01 | Objets : new/delete/copy/cut/paste, référence (Ctrl+Shift+C) ↔ duplicata (Ctrl+T) | 5 | 0,5 | | T-world-obj |
+| W-02 | Groupes : group/ungroup, enter/leave (Tab/Shift+Tab, double-clic) | 5 | 0,5 | | T-world-group |
+| W-03 | Déplacer/ranger : flèches/PgUpPgDn, G au sol, numérique −5000..5000, align min/center/max | 5 | 0,5 | | T-world-move |
+| W-04 | Rotation 90° X/Y/Z, flip XYZ, reset rotation, copier/coller transforms | 5 | 0,5 | | T-world-rot |
+| W-05 | Hide/show (Ctrl+H), ordre bring first/last/forward/backward | 2 | 0,5 | | T-world-order |
+| W-06 | Booléens union/intersect/subtract/replace | 5 | 0,5 | | T-world-bool |
+| W-07 | Layers : 32 couches, nom/couleur, hide/show/sort/sélection par couche | 5 | 0,5 | | T-world-layer |
+| W-08 | Outline de scène (renommer, expand/close, multi-sélection) | 2 | 0,5 | | T-world-outline |
+| W-09 | Brushes monde : move/duplicate, pattern (rotate/move), wrap (espacements), marquee | 5 | 0,5 | | T-world-brush |
+| W-10 | Patterns : créer depuis sélection (réf. ou non), bibliothèque, drop dans la scène, match palette | 5 | 0,5 | | T-pattern |
+
+### Palette & matériaux
+| ID | Fonctionnalité | Poids | Statut | Test cible |
+|---|---|---|---|
+| PA-01 | Grille 256, index courant, touches 1/2, sélection multiple/région, swap/gradient | 5 | 0,5 | | T-palette |
+| PA-02 | Picker HSV/RGB (sliders + bloc SV, champs RGB/HEX/HSV), pipette écran | 5 | 0,5 | | T-picker |
+| PA-03 | Notes palette (32 lignes, clear) | 2 | 0,5 | | T-palette-notes |
+| PA-04 | Palettes par défaut 0–3 + import/export palette (PNG/ACT/VOX) | 5 | 0,5 | | T-pal-io |
+| PA-05 | Tri palette, mask couleurs inutilisées, random, sélection par couleur | 2 | 0,5 | | T-pal-tools |
+| PA-06 | Matériaux par index : types unifiés + surface/media/emit, copy/paste/reset (Ctrl+C/V/R renderer) | 5 | 0,5 | | T-materials |
+
+### Caméra & vue
+| ID | Fonctionnalité | Poids | Statut | Test cible |
+|---|---|---|---|
+| C-01 | Projections perspective/free/ortho/iso ; WASDQE + drag (span/zoom/focus/rotate) | 5 | 0,5 | | T-camera |
+| C-02 | Slots caméra 0–9 (save 7/load 8/numpad), focus 5 / face Ctrl+5 | 5 | 0,5 | | T-camera-slots |
+| C-03 | Panneau caméra (centre/dH/dV/zoom/pitch/yaw/roll/FOV 30–90/vitesses) | 2 | 0,5 | | T-camera-panel |
+| C-04 | Ruler, cube de vue, snap scène (6) / fenêtre (Ctrl+6) | 2 | 0,5 | | T-snap |
+
+### Renderer
+| ID | Fonctionnalité | Poids | Statut | Test cible |
+|---|---|---|---|
+| R-01 | Path-tracer progressif interactif (play/stop, SPP, taille, restart sur changement) | 5 | 0,5 | | T-pt-basic |
+| R-02 | Formes voxel : cube/lego/marching-cubes/clay/sphr/cyli + cell size | 5 | 0,5 | | T-pt-shapes |
+| R-03 | Lumière : soleil disque (pitch/yaw/area/couleur), ciel uniform/atmosphérique/IBL | 5 | 0,5 | | T-pt-light |
+| R-04 | Sampling : bounces diffuse/specular/scatter, clamp, MIS GGX/cloud, pixelisé, AA, ombres/TR, sparse | 5 | 0,5 | | T-pt-sample |
+| R-05 | Display rendu : grid/edge/ground/horizon/background (+transparent), échelle voxel | 2 | 0,5 | | T-pt-display |
+| R-06 | Caméra rendu : FOV 1–360, persp/SG/pano, DoF+lames+focus, film expo/vignette/ACES/gamma, bloom | 5 | 0,5 | | T-pt-camera |
+| R-07 | Image : Photo ≤12000², Turntable (frames/angle/motion blur), Anim (plage), tâche stop | 5 | 0,5 | | T-pt-image |
+| R-08 | Denoise OIDN (auto par frame en 0.99.7.1, fenêtre avant/après, save) | 2 | 0,5 | | T-pt-denoise |
+
+### Animation
+| ID | Fonctionnalité | Poids | Statut | Test cible |
+|---|---|---|---|
+| A-01 | Timeline : ajouter/remplacer/supprimer keyframes, multi-sélection, dupliquer/déplacer/reverse | 5 | 0,5 | | T-anim-timeline |
+| A-02 | Pack/unpack modèles↔animation, loop, plage custom, playback speed, temps local/global | 5 | 0,5 | | T-anim-pack |
+
+### Console, raccourcis, préférences
+| ID | Fonctionnalité | Poids | Statut | Test cible |
+|---|---|---|---|
+| G-01 | Console F1 (historique ↑/↓, 512 car.) + langage `set/cam/pal/o/xs/task…` complet des `.ui` | 5 | 0,5 | | T-console |
+| G-02 | Hotkeys par contexte (191 l.) + remappage persistant (amélioration) | 5 | 0,5 | | T-hotkeys |
+| G-03 | Préférences : répertoires workspace, ui_scale, ambient, buffers rendu, `io_*` exports | 2 | 0,5 | | T-config |
+| G-04 | i18n : dictionnaire de libellés (535 entrées source) — extraction propre (amélioration A1) | 1 | 0,5 | | T-i18n |
+
+### Shaders XS
+| ID | Fonctionnalité | Poids | Statut | Test cible |
+|---|---|---|---|
+| X-01 | Exécution `float map(vec3)` (centres de voxels) + uniforms `i_*` + `i_args[16]`/`xs_iter` | 5 | 0,5 | | T-xs-run |
+| X-02 | Builtins `voxel()/palette()/color_sel()` + args déclarés `xs_begin/xs_end` | 5 | 0,5 | | T-xs-builtins |
+| X-03 | Les 7 shaders livrés produisent le même volume (à tolérance d’index près) | 5 | 0,5 | | T-xs-samples |
+
+### Formats fichiers
+| ID | Fonctionnalité | Poids | Statut | Test cible |
+|---|---|---|---|
+| F-01 | Lecture `.vox` multi-générations (v150 spec / v200 samples, chunks §02) sur les 12 fixtures + corrompus | 5 | 0,5 | | T-vox-read |
+| F-02 | Écriture `.vox` fidèle (contenu relisible, round-trip voxels/palette/matériaux/graphe) | 5 | 0,5 | | T-vox-write |
+| F-03 | Import modèle : `.obj`, `.qb`, `.xraw`, `.png`, Slab6 `.vox` | 5 | 0,5 | | T-import-model |
+| F-04 | Export projet : `obj(+mtl+png), ply/mc, vox` + options (scale/axe/cw/merge/local/sélection) | 5 | 0,5 | | T-export-mesh |
+| F-05 | Export projet : `xraw, slab, qb, iso, 2d, slice, point/pcl, cube` | 5 | 0,5 | | T-export-vol |
+| F-06 | Import/export palette (PNG 256×1, ACT, VOX) + composants (mtl/render/camera/note/arg) | 5 | 0,5 | | T-comp-io |
+| F-07 | Import IBL `.hdr` + JPEG image ; réglages `.txt` | 2 | 0,5 | | T-ibl |
+| F-08 | **Format `.ice` propre** : spec versionnée, lecture/écriture, round-trip exact | 5 | 1,0 | | T-ice |
+| F-09 | Fichiers corrompus : refus propre sans crash, document intact | 5 | 0,5 | | T-corrupt |
+
+### Écarts volontaires documentés (hors score ou statut 0.5 justifié)
+| ID | Écart | Justification |
+|---|---|---|
+| D-01 | DA entièrement nouvelle (couleurs/logo/typo/icônes) | Exigence explicite : l’apparence est hors périmètre de conformité |
+| D-02 | OpenGL → wgpu ; rendu non « octet-identique » au path-tracer d’origine | API moderne multi-plateforme ; tolérance image définie par ligne R-* ; préf. Q2 |
+| D-03 | FBX/STL/glTF/KV6/mcstructure non livrés en v1 | Non confirmés dans la source (demandes ouvertes) ; ajouts possibles documentés hors score |
+| D-04 | Note palette sentinelle `"NOTE"` non reproduite à l’écriture | Artefact de writer constaté (12/12) ; la lecture la tolère, l’écriture propre ne la génère pas |
+
+**Poids total actuel** : somme des lignes ci-dessus (à recalculer à chaque ajout de ligne en
+revue de phase). Le score n’est jamais annoncé sans le détail par ligne et les tests verts associés.
+
+## Journal d’avancement (preuves, pas d’auto-certification)
+
+- **2026-12-15 (Phase 3, commit `35ad895` + `92b269a`)** :
+  - `F-01` **0,5** — lecteur `.vox` borné : les 13 samples livrés se parsent (comptes de voxels
+    exacts vs analyse indépendante Python : 20 → 160 000) et round-trip `.vox→.vox` ;
+    corpus corrompu = cas tronqués unitaires/CLI seulement (fuzz complet restant).
+  - `F-02` **0,5** — writer v200 : contenu relisible (modèles/palette) ; matériaux et chunks
+    bruts préservés mais non comparés exhaustivement par le test fixture actuel.
+  - `F-08` **0,5** — format `.ice` v1 spécifié (`docs/formats/ice.md` du repo), round-trip exact
+    unitaire, CRC/corruption rejetés ; conversion réelle `.vox→.ice→.vox` vérifiée sur `room.vox`
+    (82 536 voxels, 61 chunks préservés, écart −4 o = artefact `NOTE` normalisé).
+  - `F-04` **0,5** — exports OBJ(+MTL+PNG palette) et PLY cubes implémentés et exercés sur
+    `chr_knight.vox` ; marching-cubes (`mc`) et options avancées (local/sélection) restants.
+  - `F-06` **0,5** — palette PNG 256×1 import/export (licence `image` MIT OR Apache-2.0 vérifiée) ;
+    ACT et composants texte restants.
+  - Core (socle de M/W/MCP) : commandes `SetVoxels/FillBox/ReplaceIndex/SetPalette` atomiques
+    journalisées + générateurs box/sphère — briques des lignes M-*/W-*, pas encore les outils complets.
+  - **Score pondéré global : non calculé/publié** — la majorité des lignes (UI, renderer, XS,
+    animation, formats-restants, packaging, DA) est à 0. Aucune revendication ≥97 % à ce stade.
+- **2026-12-16 (commit `5cca2a1`, ré-audit complet sur preuves)** :
+  - Ré-audit ligne par ligne (3 audits indépendants relus et vérifiés par échantillonnage
+    direct : taille de brosse 1..16, aucun booléen monde en UI, grille palette 255 cellules,
+    pas de Ctrl+O — confirmés dans le code). Le critère « 1,0 = complet **et** testé » de la
+    méthode est appliqué strictement : toute sous-fonctionnalité manquante (raccourci, mode,
+    paramètre) borne la ligne à 0,5, même si le cœur fonctionne. Les chiffres antérieurs
+    (jusqu'à 227,5/263 annoncés en conversation mais jamais journalisés ici) sont **retirés** :
+    ils reposaient sur des statuts 1,0 que l'audit ne confirme pas.
+  - ISO/2D/MC désormais exacts au sens REA (`08-rea-iso2d.md` §1–§3) : F-05 reste à **0,5**
+    (mode outline ISO en confiance [M], octets PNG non vérifiables [U]) ; F-04 reste à **0,5**
+    (helper mono-fan [M], axe limité à XYZ/XZ-Y, pas de flags CLI scale/cw/local).
+  - **Score pondéré recalculé : 136,5/263 ≈ 51,9 %**, 2/46 critiques à 100 % (P-06, F-08).
+    Toutes les autres lignes sont à 0,5 (implémentées partiellement, prouvées au niveau core
+    mais pas en UI — `vox-app` n'a aucun test automatisé). **L'objectif ≥ 97 % n'est pas atteint**
+    et n'est pas revendiqué. Écarts restants principaux : raccourcis/ctrl manquants (P-02, M-01
+    mode code, M-04 axe, W-03 touche G, W-05 Ctrl+H, C-02 pavé numérique), booléens monde sans
+    UI (W-06), pipette écran (PA-02, impossible via egui), vrai MIS/sparse (R-04), OIDN natif
+    (R-08, plugin non livré par la référence), complements caméra/display (C-01..C-04, M-11),
+    et couverture de tests UI nulle côté `vox-app`.
+  - Tolérances image R-* (documentées ici faute de rendus de référence exécutables en
+    clean-room) : le path-tracer CPU est déterministe (test `deterministic_and_nonempty`) ;
+    aucune comparaison pixel-à-pixel avec le GPU d'origine n'est possible, donc aucune tolérance
+    chiffrée n'est affirmée — les lignes R-* restent à 0,5.
+- **2026-12-16 (commits `de98539`→`37e1186`, CI + composants)** :
+  - `F-08` **1,0** (round-trip `.ice` exact prouvé sur les 11 fixtures `.vox` :
+    modèles/palette/matériaux/chunks bruts identiques ; spec + CRC + corpus corrompu).
+  - Repo public `Marwichmisi/vox-ice` créé ; CI GitHub **verte sur Linux + Windows**
+    (artefacts `.exe` PE32+ téléchargés et vérifiés) ; `.deb`/AppImage déjà vérifiés en local.
+  - **Score pondéré recalculé : 147,5/263 ≈ 56,1 %**, 6/46 critiques à 100 %.
+- **2026-12-16 (commits `c81a4fd`+`9c09f3b`, primitifs/miroir/palettes)** :
+  - `M-04`/`M-06`/`PA-04`/`PA-05`/`R-05` **0,5** (miroir checkboxes, presse-papiers
+    Ctrl+C/V/X, palettes générées Pal0-3 + sort/mask/random, sol/grille raycast ;
+    restent axe contraint fin, import palette UI par fichier, options display complètes).
+  - **Score pondéré recalculé : 113,0/263 ≈ 43,0 %**, 4/46 critiques à 100 %.
+- **2026-12-16 (commit `26ebe13`, PT v2 + pattern/marquee/monde)** :
+  - `M-01` **1,0**, `R-03` **0,5** (IBL .hdr, soleil restant), `R-06` **0,5**
+    (DoF thin-lens, lames/post restants), `W-05` **0,5**, `W-10` **0,5**
+    (pattern stamp/création/rotation ; références bibliothèque restantes).
+  - **Score pondéré recalculé : 103,5/263 ≈ 39,4 %**, 4/46 critiques à 100 %.
+- **2026-12-16 (commit `aa01d30`, monde+console)** :
+  - `W-07`/`W-09` **0,5**, `G-01` **0,5**, `G-02` **0,5** (layers UI, picking
+    monde, console F1 langage documenté subset, raccourcis contextuels ;
+    manquent outline riche, drag monde, remappage persistant, commandes pal/noise…).
+  - **Score pondéré recalculé : 92,5/263 ≈ 35,2 %**, 3/46 critiques à 100 %.
+- **2026-12-16 (commit `0be0694`, UI brosses/panneaux/timeline)** :
+  - `M-01`/`M-03`/`M-05` **0,5**, `PA-02` **0,5**, `PA-03` **1,0**, `PA-06` **0,5**,
+    `C-03` **0,5**, `A-01` **0,5** (détails : modes Vox/Box/Face/Line/Circle/Select,
+    picker+notes, matériau type+sliders, slots caméra, timeline lecture/scrub ;
+    manquent pattern brush, pipette, marquee, keyframe add/delete, copie matériau).
+  - **Score pondéré recalculé : 82,5/263 ≈ 31,4 %**, 3/46 critiques à 100 %.
+- **2026-12-16 (commit `9b386a9`, world/scène)** :
+  - `W-01/W-02/W-03/W-04` **0,5** (ops graphe core + panneau Scene UI basique ;
+    références/duplication/align/hide/order UI restants), `W-06` **0,5**
+    (booléens modèle core, pas d’UI monde), `A-02` **0,5** (pack/unpack structure
+    fidèle aux samples, timeline UI absente).
+  - Viewport scène multi-modèles vérifié par capture (`ui-cars-scene.png`) :
+    transforms `_t/_r` appliqués (rotation 17 = −90° Z correcte).
+  - **Score pondéré recalculé : 66,0/263 ≈ 25,1 %**, 3/46 critiques à 100 %.
+- **2026-12-16 (commit `eba4df3`, formats REA + PT + scène)** :
+  - `F-03` **1,0** (imports obj/qb/xraw/png/slab tous exercés, round-trips 398 voxels) ;
+    `F-05` **0,5** (xraw/slab/qb/iso/2d/slice/pcl/cube livrés ; sémantique iso/2d approchée documentée) ;
+    `R-01` **0,5** (path-tracer CPU déterministe diffuse/metal/emit, pas le progressif GPU).
+  - Ghidra 12.2 + JDK 25 installés, analyse REA complète (6 409 procédures) —
+    layouts ACT/XRAW/QB/SLAB/MC dans `docs/reverse/07-rea-formats.md`.
+  - **Score pondéré recalculé : 51,0/263 ≈ 19,4 %**, 3/46 critiques à 100 %.
+- **2026-12-15 tard (commits `c55de05` DA/packaging, `acc2876` UI+imports)** :
+  - `P-06` **1,0** (undo/redo UI+core journalisé, profondeur non bornée ≥ référence) ;
+    `M-02` **0,5** (Attach/Erase/Paint UI+raccourcis T/R/G, pipette Alt manquante) ;
+    `PA-01` **0,5** (grille 255 + sélection + 1/2, swap/gradient manquants) ;
+    `F-03` **0,5** (imports OBJ voxelisé exact sur knight + PNG/JPEG sprite ;
+    QB/XRAW/SLAB manquants) ; `F-07` **0,5** (décodage HDR Radiance des 3 samples,
+    usage IBL renderer restant).
+  - DA : logo SVG, icône 512, tokens, guide, capture UI réelle committée
+    (`docs/screenshots/ui-teapot.png`) — assets d’icônes fonctionnels restants.
+  - **Score pondéré recalculé : 43,5/263 ≈ 16,5 %**, 2/46 critiques à 100 %.
+- **2026-12-15 soir (commits `92b269a`→`fee1071`, vagues XS+rendu incluses)** :
+  - `X-01` **0,5** (interpréteur sandboxé complet pour le sous-ensemble des samples ;
+    track WGSL optionnelle non livrée, uniforms `i_mirror/i_axis` non exposées),
+    `X-02` **1,0** (builtins + métadonnées args), `X-03` **0,5** (7 shaders produisent des
+    volumes plausibles sur 8³, sans comparaison possible à la sortie GPU d'origine).
+  - `M-07/M-08/M-09` **0,5** (transforms purs testés dans le core ; pas encore exposés en UI,
+    `shear`/primitifs avancés restants).
+  - `P-06` **0,5** (journal undo/redo atomique testé unitairement ; branchement UI en cours).
+  - **Score pondéré calculé** (63 lignes, poids total 263, statuts conservateurs ci-dessus) :
+    **32,5/263 ≈ 12,4 %**, 1/46 lignes critiques à 100 %. L’écart restant est massif et assumé :
+    UI complète, world editor, palette UI, caméra UI, path-tracer, animation, formats
+    ACT/XRAW/QB/SLAB/MC/imports, packaging testé et publication restent à livrer.
