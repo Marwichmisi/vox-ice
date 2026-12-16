@@ -1,0 +1,205 @@
+
+use super::*;
+use crate::scene::dict_get;
+use crate::Model;
+
+#[test]
+fn pack_animation_structure() {
+    let g = pack_animation(4, [0, 0, 13]);
+    assert_eq!(g.root_id(), Some(0));
+    assert_eq!(g.layers.len(), 32);
+    assert_eq!(animation_models(&g), vec![(0, 0), (1, 1), (2, 2), (3, 3)]);
+    if let Node::Transform { frames, .. } = &g.nodes[2] {
+        assert_eq!(frames[0].translation, [0, 0, 13]);
+    } else {
+        panic!("leaf must be transform");
+    }
+}
+
+#[test]
+fn frame_index_wrap_and_clamp() {
+    assert_eq!(frame_index_at(5.7, 4, true), 1);
+    assert_eq!(frame_index_at(-1.2, 4, true), 2); // floor(-1.2) = -2, wraps to 2
+    assert_eq!(frame_index_at(99.0, 4, false), 3);
+    assert_eq!(frame_index_at(0.0, 0, true), 0);
+}
+
+#[test]
+fn object_lifecycle() {
+    let mut g = pack_animation(2, [0, 0, 0]);
+    let tid = add_object(&mut g, 7, 0, [10, 0, 0]);
+    assert!(g.node(tid).is_some());
+    assert!(move_transform(&mut g, tid, [0, 5, 0]));
+    if let Some(Node::Transform { frames, .. }) = g.node(tid) {
+        assert_eq!(frames[0].translation, [10, 5, 0]);
+    }
+    assert!(rotate_transform(&mut g, tid, 2, 1));
+    if let Some(Node::Transform { frames, .. }) = g.node(tid) {
+        assert_eq!(frames[0].rotation, [[0, -1, 0], [1, 0, 0], [0, 0, 1]]);
+        assert_eq!(frames[0].rotation_code, Some(17));
+    }
+    let gid = group_nodes(&mut g, &[tid], "grp");
+    assert!(ungroup(&mut g, gid));
+    delete_nodes(&mut g, &[tid]);
+    assert!(g.node(tid).is_none());
+}
+
+#[test]
+fn boolean_ops() {
+    let mut a = Model::new([2, 2, 2]).unwrap();
+    a.set(0, 0, 0, 3).unwrap();
+    let mut b = Model::new([2, 2, 2]).unwrap();
+    b.set(0, 0, 0, 9).unwrap();
+    let u = boolean_models(&a, &b, [1, 0, 0], BoolOp::Union).unwrap();
+    assert_eq!(u.voxel_count(), 2);
+    let i = boolean_models(&a, &b, [0, 0, 0], BoolOp::Intersect).unwrap();
+    assert_eq!(i.voxel_count(), 1);
+    assert_eq!(i.get(0, 0, 0).unwrap(), 3);
+    let s = boolean_models(&a, &b, [0, 0, 0], BoolOp::Subtract).unwrap();
+    assert_eq!(s.voxel_count(), 0);
+    let r = boolean_models(&a, &b, [0, 0, 0], BoolOp::Replace).unwrap();
+    assert_eq!(r.get(0, 0, 0).unwrap(), 9);
+}
+
+#[test]
+fn duplicate_align_reorder() {
+    let mut g = pack_animation(1, [0, 0, 5]);
+    let dup = duplicate_object(&mut g, 2, 7, [10, 0, 0]).expect("duplicate");
+    assert!(g.node(dup).is_some());
+    if let Some(Node::Transform { frames, .. }) = g.node(dup) {
+        assert_eq!(frames[0].translation, [10, 0, 5]);
+    }
+    assert!(align_transform(&mut g, dup, AlignMode::Ground, [4, 4, 4]));
+    if let Some(Node::Transform { frames, .. }) = g.node(dup) {
+        assert_eq!(frames[0].translation[2], 0);
+    }
+    assert!(align_transform(&mut g, dup, AlignMode::CenterXZ, [4, 4, 4]));
+    if let Some(Node::Transform { frames, .. }) = g.node(dup) {
+        assert_eq!(frames[0].translation[0], -1); // -(0+3)/2 truncates to -1
+    }
+    assert!(reorder_object(&mut g, dup, true));
+    // Pair moved to front as [shape, transform] (stored order).
+    assert_eq!(g.nodes[0].id(), dup + 1);
+    assert_eq!(g.nodes[1].id(), dup);
+}
+
+#[test]
+fn step_and_align_axis() {
+    // Two leaf transforms under one group; stepping swaps siblings.
+    let leaf = |id: i32, child: i32| Node::Transform {
+        id,
+        attrs: vec![],
+        child_id: child,
+        layer_id: 0,
+        frames: vec![Frame::new([0, 0, 0])],
+    };
+    let shape = |id: i32, mid: i32| Node::Shape {
+        id,
+        attrs: vec![],
+        models: vec![(mid, vec![])],
+    };
+    let mut g = SceneGraph {
+        nodes: vec![
+            Node::Group {
+                id: 1,
+                attrs: vec![],
+                children: vec![2, 4],
+            },
+            leaf(2, 3),
+            shape(3, 0),
+            leaf(4, 5),
+            shape(5, 1),
+        ],
+        layers: vec![],
+    };
+    let group_children = |g: &SceneGraph| match g.node(1) {
+        Some(Node::Group { children, .. }) => children.clone(),
+        _ => panic!("node 1 must be the group"),
+    };
+    let before = group_children(&g);
+    assert!(step_object(&mut g, 4, true), "leaf1 steps forward");
+    let after = group_children(&g);
+    assert_eq!(after[0], before[1]);
+    assert_eq!(after[1], before[0]);
+    assert!(step_object(&mut g, 4, false), "and back");
+    assert_eq!(group_children(&g), before);
+    assert!(!step_object(&mut g, 2, true), "already first");
+    // Align axis: model 4^3 at identity rotation, translation set
+    // far away; Min on X -> 0, Max on X -> -3, Center Z -> -1.
+    let mut g2 = pack_animation(1, [100, 100, 100]);
+    assert!(align_transform_axis(
+        &mut g2,
+        2,
+        0,
+        AlignKind::Min,
+        [4, 4, 4]
+    ));
+    assert!(align_transform_axis(
+        &mut g2,
+        2,
+        0,
+        AlignKind::Max,
+        [4, 4, 4]
+    ));
+    if let Some(Node::Transform { frames, .. }) = g2.node(2) {
+        assert_eq!(frames[0].translation[0], -3);
+    }
+    assert!(align_transform_axis(
+        &mut g2,
+        2,
+        2,
+        AlignKind::Center,
+        [4, 4, 4]
+    ));
+    if let Some(Node::Transform { frames, .. }) = g2.node(2) {
+        assert_eq!(frames[0].translation[2], -1);
+    }
+}
+
+#[test]
+fn anim_unpack_swap_loop_and_layers() {
+    let mut g = pack_animation(3, [0, 0, 0]);
+    assert_eq!(animation_models(&g), vec![(0, 0), (1, 1), (2, 2)]);
+    // Swap frame indices 0 <-> 2 (move frame semantics).
+    assert!(swap_frame_indices(&mut g, 0, 2));
+    assert_eq!(animation_models(&g), vec![(0, 2), (1, 1), (2, 0)]);
+    assert!(!swap_frame_indices(&mut g, 0, 9));
+    // Loop toggle writes/removes _loop on the animation shape.
+    assert!(set_animation_loop(&mut g, false));
+    let loop_on = g.nodes.iter().any(|n| match n {
+        Node::Shape { attrs, .. } => dict_get(attrs, "_loop").is_some(),
+        _ => false,
+    });
+    assert!(!loop_on);
+    assert!(set_animation_loop(&mut g, true));
+    // Unpack: one leaf per model, no _f left, layers preserved.
+    let u = unpack_animation(&g);
+    assert!(animation_models(&u).is_empty());
+    assert_eq!(u.layers.len(), 32);
+    let shape_mids: Vec<i32> = u
+        .nodes
+        .iter()
+        .filter_map(|n| match n {
+            Node::Shape { models, .. } => models.first().map(|m| m.0),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shape_mids.len(), 3);
+    assert!(shape_mids.contains(&0) && shape_mids.contains(&2));
+    // Layers: colour round-trip, ensure-32, sort by name, select.
+    let mut g2 = pack_animation(1, [0, 0, 0]);
+    g2.layers.retain(|l| l.id < 2);
+    ensure_layers(&mut g2, 32);
+    assert_eq!(g2.layers.len(), 32);
+    assert!(set_layer_color(&mut g2, 1, [10, 20, 30]));
+    assert_eq!(
+        g2.layers.iter().find(|l| l.id == 1).unwrap().color(),
+        Some([10, 20, 30])
+    );
+    assert!(rename_layer(&mut g2, 0, "zeta"));
+    assert!(rename_layer(&mut g2, 1, "alpha"));
+    sort_layers_by_name(&mut g2);
+    let pos = |n: &str| g2.layers.iter().position(|l| l.name() == Some(n)).unwrap();
+    assert!(pos("alpha") < pos("zeta"));
+    assert_eq!(transforms_on_layer(&g2, 0), vec![2]);
+}

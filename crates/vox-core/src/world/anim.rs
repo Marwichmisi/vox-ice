@@ -3,6 +3,8 @@
 
 use crate::scene::{dict_get, Frame, Layer, Node, SceneGraph};
 
+use super::set_attr;
+
 // --- Animation packing (mirrors the shipped deer/T-Rex structure) ---
 
 /// Build the canonical animation scene: root T0 -> G1 -> leaf T2 -> S3
@@ -179,4 +181,82 @@ pub fn set_animation_loop(graph: &mut SceneGraph, on: bool) -> bool {
         }
     }
     found
+}
+
+/// Renumber `_f` frame indices of the animation shape sequentially
+/// after a frame removal (entries keep model-id order of frames).
+pub fn renumber_animation(graph: &mut SceneGraph) -> bool {
+    for n in &mut graph.nodes {
+        if let Node::Shape { models, .. } = n {
+            let has_frames = models.iter().any(|(_, a)| dict_get(a, "_f").is_some());
+            if has_frames {
+                models.sort_by_key(|(_, a)| {
+                    dict_get(a, "_f")
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .unwrap_or(0)
+                });
+                for (i, (_, attrs)) in models.iter_mut().enumerate() {
+                    set_attr(attrs, "_f", &i.to_string());
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Append a frame entry for `model_id` to the animation shape.
+pub fn add_animation_frame(graph: &mut SceneGraph, model_id: i32) -> bool {
+    for n in &mut graph.nodes {
+        if let Node::Shape { models, .. } = n {
+            let has = models.iter().any(|(_, a)| dict_get(a, "_f").is_some());
+            if has {
+                let f = models.len() as i32;
+                models.push((model_id, vec![("_f".into(), f.to_string())]));
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Remove the frame currently at position `frame` (by `_f` value) from
+/// the animation shape, renumber `_f`, and decrement model ids greater
+/// than `removed_model_id` (their models shifted after removal).
+pub fn remove_animation_frame(graph: &mut SceneGraph, frame: i32, removed_model_id: i32) -> bool {
+    for n in &mut graph.nodes {
+        if let Node::Shape { models, .. } = n {
+            let has = models.iter().any(|(_, a)| dict_get(a, "_f").is_some());
+            if has {
+                models.retain(|(_, a)| {
+                    dict_get(a, "_f").and_then(|s| s.parse::<i32>().ok()) != Some(frame)
+                });
+                for (mid, _) in models.iter_mut() {
+                    if *mid > removed_model_id {
+                        *mid -= 1;
+                    }
+                }
+                return renumber_animation(graph);
+            }
+        }
+    }
+    false
+}
+
+/// Reverse animation frame order in place (shape entries reversed,
+/// `_f` renumbered). Model ids stay attached to their frames.
+pub fn reverse_animation(graph: &mut SceneGraph) -> bool {
+    for n in &mut graph.nodes {
+        if let Node::Shape { models, .. } = n {
+            let has = models.iter().any(|(_, a)| dict_get(a, "_f").is_some());
+            if has {
+                models.reverse();
+                for (i, (_, attrs)) in models.iter_mut().enumerate() {
+                    set_attr(attrs, "_f", &i.to_string());
+                }
+                return true;
+            }
+        }
+    }
+    false
 }

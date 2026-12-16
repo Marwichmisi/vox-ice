@@ -19,7 +19,10 @@ mod project;
 use self::keymaps::{key_from_name, key_name_of};
 mod console;
 mod edit;
+mod gizmo;
 mod panels;
+mod pattern;
+mod pick_apply;
 pub mod prefs;
 mod render_frame;
 mod scene_panel;
@@ -29,100 +32,15 @@ mod shortcuts_model;
 mod shortcuts_world;
 mod side;
 mod timeline;
+mod types;
 mod ui;
 mod world_clip;
 mod world_ops;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tool {
-    Attach,
-    Erase,
-    Paint,
-}
+use self::types::{
+    BrushMode, MarqueeMode, Mode, ObjClipboard, Pick, RegionMode, RenderShape, Tool, WorldBrush,
+};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BrushMode {
-    Vox,
-    Box,
-    Face,
-    GeoLine,
-    GeoSquare,
-    GeoCircle,
-    Select,
-    Pattern,
-    Marquee,
-    /// XS shader brush (reference `b_mode code`, key C): applies the
-    /// shader from the XS panel, committing only the brush region.
-    Code,
-}
-
-/// World-editor brush (reference `b_obj`): move objects, marquee
-/// object select, wrap placement, pattern placement (keys M/N/P).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WorldBrush {
-    Move,
-    Marquee,
-    Wrap,
-    Pattern,
-}
-
-/// Marquee select flavour (reference `b_msel`): screen rect, brush
-/// stroke, or 3D box.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MarqueeMode {
-    Rect,
-    Brush,
-    Box,
-}
-
-/// Region-select flavour (reference `b_region`): same palette colour
-/// everywhere, or the connected region (colour/geo, 4/8 neighbours).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RegionMode {
-    SameColor,
-    Connected,
-}
-
-/// Snapshot of one copied world object (Ctrl+C/V/X in world editor).
-#[derive(Clone)]
-struct ObjClipboard {
-    /// Cloned Transform node (frames/attrs), child id remapped on paste.
-    transform: vox_core::scene::Node,
-    /// Cloned Shape node (model list remapped on paste).
-    shape: vox_core::scene::Node,
-    /// Cloned bound model (used for deep paste).
-    model: Model,
-    /// Source model index (used for reference paste).
-    src_model_id: i32,
-    /// Parent group id at copy time, if any.
-    parent_group: Option<i32>,
-    /// true = paste gets a fresh model copy, false = shared reference.
-    deep: bool,
-}
-
-/// Result of a viewport pick (model index + local hit + owning transform).
-struct Pick {
-    midx: usize,
-    hit: vox_render::Hit,
-    transform_id: Option<i32>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RenderShape {
-    Cube,
-    Lego,
-    MarchingCubes,
-    Sphere,
-    Cylinder,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
-    Model,
-    Render,
-}
-
-/// Map a stored binding name ("T", "F5", "Space"...) back to a Key.
 pub struct VoxIceApp {
     doc: Document,
     journal: Journal,
