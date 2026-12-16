@@ -68,6 +68,9 @@ pub struct XsParams {
     pub iterations: u32,
     pub frame: f32,
     pub num_frames: f32,
+    /// Mirror flags per axis, exposed as `i_mirror`/`i_axis` vec3 uniforms
+    /// (1.0 = mirrored on that axis) if the shader mirrors coordinates.
+    pub mirror: [bool; 3],
     /// Interpreter steps allowed per voxel evaluation.
     pub step_budget_per_voxel: u64,
 }
@@ -82,6 +85,7 @@ impl Default for XsParams {
             iterations: 1,
             frame: 0.0,
             num_frames: 1.0,
+            mirror: [false; 3],
             step_budget_per_voxel: 100_000,
         }
     }
@@ -174,6 +178,13 @@ pub fn apply_xs(
             value::Value::Float(params.num_frames),
         );
         globals.insert("i_iter".into(), value::Value::Float(iter as f32));
+        let mirror_v = value::Value::Vec3([
+            if params.mirror[0] { 1.0 } else { 0.0 },
+            if params.mirror[1] { 1.0 } else { 0.0 },
+            if params.mirror[2] { 1.0 } else { 0.0 },
+        ]);
+        globals.insert("i_mirror".into(), mirror_v);
+        globals.insert("i_axis".into(), mirror_v);
         for meta in &metadata {
             let v = params.args.get(&meta.var).copied().unwrap_or(meta.default);
             globals.insert(meta.var.clone(), value::Value::Float(v));

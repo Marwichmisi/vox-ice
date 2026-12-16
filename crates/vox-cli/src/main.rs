@@ -97,6 +97,15 @@ enum Cmd {
         bloom: f32,
         #[arg(long)]
         denoise: bool,
+        #[arg(long, default_value_t = 0)]
+        blades: u32,
+        #[arg(long)]
+        pixelated: bool,
+        #[arg(long)]
+        transparent: bool,
+        /// perspective | stereographic | panorama
+        #[arg(long, default_value = "perspective")]
+        proj: String,
     },
     /// Render a deterministic preview of the first model to PNG.
     RenderPreview {
@@ -581,6 +590,10 @@ fn main() -> Result<()> {
             fog,
             bloom,
             denoise,
+            blades,
+            pixelated,
+            transparent,
+            proj,
         } => {
             let (ice, _) = load(&input)?;
             let model = ice
@@ -609,6 +622,14 @@ fn main() -> Result<()> {
                 fog_density: fog,
                 bloom_threshold: bloom,
                 denoise,
+                blades,
+                pixelated,
+                transparent_bg: transparent,
+                projection: match proj.as_str() {
+                    "stereographic" => vox_render::ProjMode::Stereographic,
+                    "panorama" => vox_render::ProjMode::Panorama,
+                    _ => vox_render::ProjMode::Perspective,
+                },
                 ..Default::default()
             };
             let frame = vox_render::render_path(

@@ -9,6 +9,8 @@
 //! `vox-render` replaces it without changing this composition.
 
 mod app;
+mod camera;
+mod pick;
 mod viewport;
 
 use app::VoxIceApp;

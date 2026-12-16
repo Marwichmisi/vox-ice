@@ -30,6 +30,26 @@ impl Default for Prefs {
     }
 }
 
+pub fn hotkeys_path() -> PathBuf {
+    config_path().with_file_name("hotkeys.toml")
+}
+
+pub fn load_hotkeys() -> std::collections::HashMap<String, String> {
+    let Ok(text) = std::fs::read_to_string(hotkeys_path()) else {
+        return std::collections::HashMap::new();
+    };
+    toml::from_str(&text).unwrap_or_default()
+}
+
+pub fn save_hotkeys(map: &std::collections::HashMap<String, String>) -> std::io::Result<()> {
+    let path = hotkeys_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = toml::to_string(map).map_err(std::io::Error::other)?;
+    std::fs::write(&path, text)
+}
+
 pub fn config_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)

@@ -1,0 +1,288 @@
+//! Side panel top: projects browser, brush modes, transforms, XS.
+
+use super::*;
+
+impl VoxIceApp {
+    pub(super) fn side_panel_top(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("Projects (current folder)")
+            .id_salt("projects")
+            .show(ui, |ui| {
+                let mut names: Vec<PathBuf> = std::fs::read_dir(".")
+                    .map(|rd| {
+                        rd.flatten()
+                            .map(|e| e.path())
+                            .filter(|p| {
+                                matches!(
+                                    p.extension().and_then(|e| e.to_str()),
+                                    Some("vox" | "ice")
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                names.sort();
+                let any_files = !names.is_empty();
+                for p in names {
+                    let label = p
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if ui.button(label).clicked() {
+                        self.load_from(&p);
+                    }
+                }
+                if !any_files {
+                    ui.label("no .vox/.ice files here");
+                }
+            });
+        ui.heading(self.tr("Brush"));
+        ui.radio_value(&mut self.tool, Tool::Attach, "Attach [T]");
+        ui.radio_value(&mut self.tool, Tool::Erase, "Erase [R]");
+        ui.radio_value(&mut self.tool, Tool::Paint, "Paint [G]");
+        ui.checkbox(&mut self.world_mode, "World Edit (click selects object)");
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.mirror_x, "Mirror X");
+            ui.checkbox(&mut self.mirror_y, "Mirror Y");
+            ui.checkbox(&mut self.mirror_z, "Mirror Z");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.paint_opts.edges, "Edges");
+            ui.checkbox(&mut self.paint_opts.grid, "Grid");
+            ui.checkbox(&mut self.paint_opts.frame, "Frame");
+            ui.checkbox(&mut self.paint_opts.wireframe, "Wireframe");
+            ui.checkbox(&mut self.paint_opts.constant_shading, "Constant");
+            ui.checkbox(&mut self.paint_opts.axes, "Axes");
+        });
+        ui.label("Brush mode:");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.brush_mode, BrushMode::Vox, "Vox [V]");
+            ui.selectable_value(&mut self.brush_mode, BrushMode::Box, "Box [B]");
+            ui.selectable_value(&mut self.brush_mode, BrushMode::Face, "Face [F]");
+            ui.selectable_value(&mut self.brush_mode, BrushMode::GeoLine, "Line [L]");
+            ui.selectable_value(&mut self.brush_mode, BrushMode::GeoCircle, "Circle");
+            ui.selectable_value(&mut self.brush_mode, BrushMode::Select, "Select [N]");
+            ui.selectable_value(&mut self.brush_mode, BrushMode::Pattern, "Pattern [P]");
+            ui.selectable_value(&mut self.brush_mode, BrushMode::Marquee, "Marquee");
+        });
+        ui.add(egui::Slider::new(&mut self.brush_size, 1..=16).text("Brush size"));
+        ui.checkbox(&mut self.sphere_brush, "Sphere brush stamp");
+        if self.brush_mode == BrushMode::Pattern {
+            ui.horizontal(|ui| {
+                ui.label("Pattern model:");
+                let max_m = (self.doc.models.len().saturating_sub(1)) as u32;
+                let mut pm = self.pattern_model as u32;
+                if ui
+                    .add(egui::DragValue::new(&mut pm).range(0..=max_m))
+                    .changed()
+                {
+                    self.pattern_model = pm as usize;
+                }
+                if ui.button("Rot -").clicked() {
+                    self.pattern_rot = (self.pattern_rot + 3) % 4;
+                }
+                if ui.button("Rot +").clicked() {
+                    self.pattern_rot = (self.pattern_rot + 1) % 4;
+                }
+                ui.label(format!("rot {}x90deg", self.pattern_rot));
+            });
+            if ui.button("Create Pattern from Selection").clicked() {
+                self.create_pattern_from_selection();
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.pattern_path)
+                    .desired_width(180.0)
+                    .hint_text("pattern.vox/.obj/.png"),
+            );
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Load Pattern File").clicked() {
+                    self.load_pattern_file();
+                }
+                if ui.button("Match Palette").clicked() {
+                    self.match_pattern_palette();
+                }
+            });
+        }
+        if self.brush_mode == BrushMode::Select {
+            ui.label(format!("selection: {} voxel(s)", self.selection.len()));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Fill Sel").clicked() {
+                    let edits: Vec<VoxelEdit> = self
+                        .selection
+                        .iter()
+                        .map(|&(x, y, z)| VoxelEdit {
+                            x,
+                            y,
+                            z,
+                            index: self.selected,
+                        })
+                        .collect();
+                    let m = self.selection_model;
+                    self.apply_edit(m, edits);
+                }
+                if ui.button("Erase Sel").clicked() {
+                    let edits: Vec<VoxelEdit> = self
+                        .selection
+                        .iter()
+                        .map(|&(x, y, z)| VoxelEdit { x, y, z, index: 0 })
+                        .collect();
+                    let m = self.selection_model;
+                    self.apply_edit(m, edits);
+                }
+                if ui.button("Clear Sel").clicked() {
+                    self.selection.clear();
+                }
+            });
+        }
+        ui.separator();
+        ui.heading(self.tr("Transform"));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Flip X").clicked() {
+                self.apply_transform("Flip X", |m| vox_core::transform::flip(m, 0));
+            }
+            if ui.button("Flip Z").clicked() {
+                self.apply_transform("Flip Z", |m| vox_core::transform::flip(m, 2));
+            }
+            if ui.button("Rot90 Z").clicked() {
+                self.apply_transform("Rot90 Z", |m| vox_core::transform::rot90(m, 2, 1));
+            }
+            if ui.button("Scale2x").clicked() {
+                self.apply_transform("Scale2x", vox_core::transform::scale2x);
+            }
+            if ui.button("Half").clicked() {
+                self.apply_transform("Half", vox_core::transform::scale_half);
+            }
+            if ui.button("Dilate").clicked() {
+                self.apply_transform("Dilate", vox_core::transform::dilate);
+            }
+            if ui.button("Erode").clicked() {
+                self.apply_transform("Erode", vox_core::transform::erode);
+            }
+            if ui.button("Hull").clicked() {
+                self.apply_transform("Hull", vox_core::transform::hull);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let midx = self.selection_model;
+            let prim = |ui: &mut egui::Ui, app: &mut Self, label: &str, kind: &str| {
+                if ui.button(label).clicked() {
+                    let Some(m) = app.doc.models.get(midx).cloned() else {
+                        return;
+                    };
+                    let s = m.size();
+                    let center = [s[0] as f32 / 2.0, s[1] as f32 / 2.0, s[2] as f32 / 2.0];
+                    let idx = app.selected;
+                    let edits = match kind {
+                        "elli" => vox_core::ops::ellipsoid_edits(
+                            center,
+                            [s[0] as f32 / 4.0, s[1] as f32 / 4.0, s[2] as f32 / 4.0],
+                            idx,
+                            s,
+                        ),
+                        "cyli" => vox_core::ops::cylinder_edits(
+                            center,
+                            2,
+                            (s[0].min(s[1]) as f32) / 4.0,
+                            idx,
+                            s,
+                        ),
+                        "pyra" => vox_core::ops::pyramid_edits(
+                            [center[0], center[1]],
+                            0.5,
+                            (s[0].min(s[1]) as f32) / 3.0,
+                            s[2] as f32 * 0.8,
+                            idx,
+                            s,
+                        ),
+                        "cone" => vox_core::ops::cone_edits(
+                            [center[0], center[1]],
+                            0.5,
+                            (s[0].min(s[1]) as f32) / 3.0,
+                            s[2] as f32 * 0.8,
+                            idx,
+                            s,
+                        ),
+                        _ => {
+                            vox_core::ops::noise_edits(&m, 7, (app.brush_size * 2) as f32, 0.6, idx)
+                        }
+                    };
+                    app.apply_edit(midx, edits);
+                }
+            };
+            prim(ui, self, "Ellipsoid", "elli");
+            prim(ui, self, "Cylinder", "cyli");
+            prim(ui, self, "Pyramid", "pyra");
+            prim(ui, self, "Cone", "cone");
+            prim(ui, self, "Noise", "noise");
+            if ui.button("Rev").clicked() {
+                let idx = self.selected;
+                let midx2 = self.selection_model;
+                self.apply_transform_on(midx2, "reverse empty", |m| {
+                    vox_core::transform::reverse_empty(m, idx)
+                });
+            }
+            if ui.button("Fractal").clicked() {
+                let midx2 = self.selection_model;
+                let pat = self.doc.models.get(self.pattern_model).cloned();
+                if let (Some(p), Some(m)) = (pat, self.doc.models.get(midx2).cloned()) {
+                    let edits = vox_core::ops::fractal_edits(&p, m.size());
+                    self.apply_edit(midx2, edits);
+                }
+            }
+            if ui.button("Mask").clicked() {
+                let midx2 = self.selection_model;
+                if let (Some(p), Some(m)) = (
+                    self.doc.models.get(self.pattern_model).cloned(),
+                    self.doc.models.get(midx2).cloned(),
+                ) {
+                    let edits = vox_core::ops::mask_with_pattern(&m, &p);
+                    self.apply_edit(midx2, edits);
+                }
+            }
+            if ui.button("Tex").clicked() {
+                let midx2 = self.selection_model;
+                if let (Some(p), Some(m)) = (
+                    self.doc.models.get(self.pattern_model).cloned(),
+                    self.doc.models.get(midx2).cloned(),
+                ) {
+                    let edits = vox_core::ops::tex_with_pattern(&m, &p);
+                    self.apply_edit(midx2, edits);
+                }
+            }
+            if ui.button("Maze").clicked() {
+                let idx = self.selected;
+                let midx2 = self.selection_model;
+                self.apply_transform_on(midx2, "maze", |m| {
+                    vox_core::ops::maze_model(m.size(), 42, idx)
+                        .map_err(vox_core::transform::TransformError::from)
+                });
+            }
+        });
+        if !self.selection.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Sel gizmo ({}):", self.selection.len()));
+                for (label, kind) in [
+                    ("X-", "move_x-"),
+                    ("X+", "move_x+"),
+                    ("Y-", "move_y-"),
+                    ("Y+", "move_y+"),
+                    ("Z-", "move_z-"),
+                    ("Z+", "move_z+"),
+                    ("RotZ", "rot_z"),
+                    ("Scale2x", "scale2x"),
+                    ("Wrap", "wrap"),
+                ] {
+                    if ui.button(label).clicked() {
+                        self.gizmo_selection(kind);
+                    }
+                }
+            });
+        }
+        ui.separator();
+        ui.heading("Voxel Shader (XS)");
+        ui.add(egui::TextEdit::singleline(&mut self.xs_path).desired_width(200.0));
+        if ui.button("Execute Shader").clicked() {
+            self.execute_xs();
+        }
+        ui.separator();
+    }
+}
