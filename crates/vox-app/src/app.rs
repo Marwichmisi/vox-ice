@@ -28,6 +28,15 @@ enum BrushMode {
     GeoLine,
     GeoCircle,
     Select,
+    Pattern,
+    Marquee,
+}
+
+/// Result of a viewport pick (model index + local hit + owning transform).
+struct Pick {
+    midx: usize,
+    hit: vox_render::Hit,
+    transform_id: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +62,9 @@ pub struct VoxIceApp {
     brush_size: u32,
     selection: std::collections::HashSet<(u8, u8, u8)>,
     selection_model: usize,
+    pattern_model: usize,
+    pattern_rot: u8,
+    marquee_start: Option<egui::Pos2>,
     cam_slots: [Option<OrbitCamera>; 10],
     cam_slot: usize,
     anim_frame: usize,
@@ -112,6 +124,9 @@ impl Default for VoxIceApp {
             brush_size: 2,
             selection: std::collections::HashSet::new(),
             selection_model: 0,
+            pattern_model: 0,
+            pattern_rot: 0,
+            marquee_start: None,
             cam_slots: [None; 10],
             cam_slot: 0,
             anim_frame: 0,
@@ -400,9 +415,159 @@ impl VoxIceApp {
         }
     }
 
-    fn pick_and_apply(&mut self, rect: egui::Rect, pointer: egui::Pos2) {
-        if self.doc.models.is_empty() {
+    /// Marquee select: voxels of the picked model whose projected
+    /// centres fall inside the dragged screen rectangle.
+    fn finish_marquee(&mut self, rect: egui::Rect, start: egui::Pos2, end: egui::Pos2) {
+        let Some(pick) = self.pick_at(rect, start) else {
             return;
+        };
+        let midx = pick.midx;
+        let graph = vox_core::scene::parse_scene(&self.doc.raw_chunks).ok();
+        let has_scene = graph.as_ref().map(|g| !g.nodes.is_empty()).unwrap_or(false);
+        let b = if has_scene {
+            crate::viewport::scene_basis(&self.camera, rect, &self.doc, graph.as_ref().unwrap())
+        } else {
+            basis(&self.camera, &self.doc.models[midx], rect)
+        };
+        // World transform of the picked model (shape's parent transform).
+        let (mut rot, mut trans) = ([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0i32; 3]);
+        if let Some(g) = &graph {
+            for n in &g.nodes {
+                if let vox_core::scene::Node::Shape { id, models, .. } = n {
+                    if models.first().map(|m| m.0) == Some(midx as i32) {
+                        for m in &g.nodes {
+                            if let vox_core::scene::Node::Transform {
+                                child_id, frames, ..
+                            } = m
+                            {
+                                if child_id == id {
+                                    if let Some(f) = frames.first() {
+                                        rot = f.rotation;
+                                        trans = f.translation;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let (x0, x1) = (start.x.min(end.x), start.x.max(end.x));
+        let (y0, y1) = (start.y.min(end.y), start.y.max(end.y));
+        let model = &self.doc.models[midx];
+        let mut sel = std::collections::HashSet::new();
+        for v in model.voxels() {
+            let local = [v.x as f32 + 0.5, v.y as f32 + 0.5, v.z as f32 + 0.5];
+            let world = [
+                rot[0][0] as f32 * local[0]
+                    + rot[0][1] as f32 * local[1]
+                    + rot[0][2] as f32 * local[2]
+                    + trans[0] as f32,
+                rot[1][0] as f32 * local[0]
+                    + rot[1][1] as f32 * local[1]
+                    + rot[1][2] as f32 * local[2]
+                    + trans[1] as f32,
+                rot[2][0] as f32 * local[0]
+                    + rot[2][1] as f32 * local[1]
+                    + rot[2][2] as f32 * local[2]
+                    + trans[2] as f32,
+            ];
+            let (pos, _) = crate::viewport::project(&b, rect, world);
+            if pos.x >= x0 && pos.x <= x1 && pos.y >= y0 && pos.y <= y1 {
+                sel.insert((v.x, v.y, v.z));
+            }
+        }
+        self.selection_model = midx;
+        self.selection = sel;
+        self.status = format!(
+            "marquee: selected {} voxel(s) on model {midx}",
+            self.selection.len()
+        );
+    }
+
+    /// Snapshot the current selection (on selection_model) as a new
+    /// pattern model and select it as the active pattern.
+    fn create_pattern_from_selection(&mut self) {
+        if self.selection.is_empty() {
+            self.status = "pattern: selection is empty".into();
+            return;
+        }
+        let midx = self.selection_model;
+        let Some(src) = self.doc.models.get(midx).cloned() else {
+            return;
+        };
+        let mut lo = [u8::MAX; 3];
+        let mut hi = [0u8; 3];
+        for &(x, y, z) in &self.selection {
+            lo[0] = lo[0].min(x);
+            lo[1] = lo[1].min(y);
+            lo[2] = lo[2].min(z);
+            hi[0] = hi[0].max(x);
+            hi[1] = hi[1].max(y);
+            hi[2] = hi[2].max(z);
+        }
+        let size = [
+            (hi[0] - lo[0] + 1) as u32,
+            (hi[1] - lo[1] + 1) as u32,
+            (hi[2] - lo[2] + 1) as u32,
+        ];
+        let edits: Vec<VoxelEdit> = self
+            .selection
+            .iter()
+            .filter_map(|&(x, y, z)| {
+                src.get(x as u32, y as u32, z as u32)
+                    .ok()
+                    .filter(|&i| i != 0)
+                    .map(|index| VoxelEdit {
+                        x: x - lo[0],
+                        y: y - lo[1],
+                        z: z - lo[2],
+                        index,
+                    })
+            })
+            .collect();
+        let _ = vox_core::apply(
+            &mut self.doc,
+            &mut self.journal,
+            &Command::AddModel { size },
+        );
+        let new_id = self.doc.models.len() - 1;
+        let _ = vox_core::apply(
+            &mut self.doc,
+            &mut self.journal,
+            &Command::ReplaceModel {
+                model: new_id,
+                size,
+                voxels: edits,
+            },
+        );
+        self.pattern_model = new_id;
+        self.status = format!("pattern created from selection (model {new_id})");
+    }
+
+    /// Local size of the model bound to transform `tid` (for align ops).
+    fn selected_model_size(&self, graph: &vox_core::scene::SceneGraph, tid: i32) -> [u32; 3] {
+        let mid = graph.node(tid).and_then(|n| {
+            if let vox_core::scene::Node::Transform { child_id, .. } = n {
+                graph.node(*child_id).and_then(|s| {
+                    if let vox_core::scene::Node::Shape { models, .. } = s {
+                        models.first().map(|m| m.0)
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            }
+        });
+        mid.and_then(|m| self.doc.models.get(m as usize))
+            .map(|mm| mm.size())
+            .unwrap_or([1, 1, 1])
+    }
+
+    fn pick_at(&self, rect: egui::Rect, pointer: egui::Pos2) -> Option<Pick> {
+        if self.doc.models.is_empty() {
+            return None;
         }
         let graph = vox_core::scene::parse_scene(&self.doc.raw_chunks).ok();
         let has_scene = graph.as_ref().map(|g| !g.nodes.is_empty()).unwrap_or(false);
@@ -417,31 +582,48 @@ impl VoxIceApp {
             .map(|g| vox_core::world::animation_models(g).len())
             .unwrap_or(0);
         let frame_arg = (anim_count > 0).then_some(self.anim_frame as i32);
-        let (midx, hit) = if has_scene {
-            let Some(sh) = crate::viewport::pick_scene(
+        if has_scene {
+            let sh = crate::viewport::pick_scene(
                 &self.doc,
                 graph.as_ref().unwrap(),
                 origin,
                 dir,
                 frame_arg,
-            ) else {
-                return;
-            };
-            if self.world_mode {
-                self.selected_node = Some(sh.transform_id);
-                self.status = format!(
-                    "world: selected transform {} (shape {}, model {})",
-                    sh.transform_id, sh.shape_id, sh.model_id
-                );
-                return;
-            }
-            (sh.model_id, sh.local)
-        } else {
-            let Some(h) = vox_render::pick_voxel(&self.doc.models[0], origin, dir) else {
-                return;
-            };
-            (0usize, h)
+            )?;
+            return Some(Pick {
+                midx: sh.model_id,
+                hit: sh.local,
+                transform_id: Some(sh.transform_id),
+            });
+        }
+        let h = vox_render::pick_voxel(&self.doc.models[0], origin, dir)?;
+        Some(Pick {
+            midx: 0,
+            hit: h,
+            transform_id: None,
+        })
+    }
+
+    fn pick_and_apply(&mut self, rect: egui::Rect, pointer: egui::Pos2, alt: bool) {
+        let Some(pick) = self.pick_at(rect, pointer) else {
+            return;
         };
+        if alt {
+            self.selected = pick.hit.index;
+            self.status = format!("picked color {}", pick.hit.index);
+            return;
+        }
+        if self.world_mode {
+            if let Some(t) = pick.transform_id {
+                self.selected_node = Some(t);
+                self.status = format!("world: selected transform {t} (model {})", pick.midx);
+            } else {
+                self.status = "world: clicked empty space".into();
+            }
+            return;
+        }
+        let midx = pick.midx;
+        let hit = pick.hit;
         let model_owned = self.doc.models[midx].clone();
         let model = &model_owned;
         let cell = [hit.cell[0] as u32, hit.cell[1] as u32, hit.cell[2] as u32];
@@ -542,6 +724,36 @@ impl VoxIceApp {
                 self.selection_model = midx;
                 self.selection = region.into_iter().collect();
                 self.status = format!("selected {} voxel(s)", self.selection.len());
+                return;
+            }
+            BrushMode::Pattern => {
+                let Some(pattern) = self.doc.models.get(self.pattern_model).cloned() else {
+                    self.status = "pattern: no such model".into();
+                    return;
+                };
+                let ps = pattern.size();
+                let (rw, rh) = if self.pattern_rot % 2 == 1 {
+                    (ps[1], ps[0])
+                } else {
+                    (ps[0], ps[1])
+                };
+                let offset = [
+                    cell[0] as i32 - (rw / 2) as i32,
+                    cell[1] as i32 - (rh / 2) as i32,
+                    cell[2] as i32,
+                ];
+                let edits = vox_core::ops::pattern_stamp(
+                    &pattern,
+                    offset,
+                    self.pattern_rot,
+                    self.tool == Tool::Erase,
+                    model.size(),
+                );
+                self.apply_edit(midx, edits);
+                return;
+            }
+            BrushMode::Marquee => {
+                // Handled by drag start/stop in the central panel.
                 return;
             }
         }
@@ -842,8 +1054,37 @@ impl eframe::App for VoxIceApp {
                         ui.selectable_value(&mut self.brush_mode, BrushMode::GeoLine, "Line [L]");
                         ui.selectable_value(&mut self.brush_mode, BrushMode::GeoCircle, "Circle");
                         ui.selectable_value(&mut self.brush_mode, BrushMode::Select, "Select [N]");
+                        ui.selectable_value(
+                            &mut self.brush_mode,
+                            BrushMode::Pattern,
+                            "Pattern [P]",
+                        );
+                        ui.selectable_value(&mut self.brush_mode, BrushMode::Marquee, "Marquee");
                     });
                     ui.add(egui::Slider::new(&mut self.brush_size, 1..=16).text("Brush size"));
+                    if self.brush_mode == BrushMode::Pattern {
+                        ui.horizontal(|ui| {
+                            ui.label("Pattern model:");
+                            let max_m = (self.doc.models.len().saturating_sub(1)) as u32;
+                            let mut pm = self.pattern_model as u32;
+                            if ui
+                                .add(egui::DragValue::new(&mut pm).range(0..=max_m))
+                                .changed()
+                            {
+                                self.pattern_model = pm as usize;
+                            }
+                            if ui.button("Rot -").clicked() {
+                                self.pattern_rot = (self.pattern_rot + 3) % 4;
+                            }
+                            if ui.button("Rot +").clicked() {
+                                self.pattern_rot = (self.pattern_rot + 1) % 4;
+                            }
+                            ui.label(format!("rot {}x90deg", self.pattern_rot));
+                        });
+                        if ui.button("Create Pattern from Selection").clicked() {
+                            self.create_pattern_from_selection();
+                        }
+                    }
                     if self.brush_mode == BrushMode::Select {
                         ui.label(format!("selection: {} voxel(s)", self.selection.len()));
                         ui.horizontal_wrapped(|ui| {
@@ -989,6 +1230,114 @@ impl eframe::App for VoxIceApp {
                                     if let Some(id) = self.selected_node {
                                         self.apply_scene_op("Rotate Z", |g| {
                                             vox_core::world::rotate_transform(g, id, 2, 1)
+                                        });
+                                    }
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Duplicate").clicked() {
+                                    if let Some(tid) = self.selected_node {
+                                        // Source model id from the shape this transform points to.
+                                        let src_mid = graph.node(tid).and_then(|n| {
+                                            if let vox_core::scene::Node::Transform {
+                                                child_id,
+                                                ..
+                                            } = n
+                                            {
+                                                graph.node(*child_id).and_then(|s| {
+                                                    if let vox_core::scene::Node::Shape {
+                                                        models,
+                                                        ..
+                                                    } = s
+                                                    {
+                                                        models.first().map(|m| m.0)
+                                                    } else {
+                                                        None
+                                                    }
+                                                })
+                                            } else {
+                                                None
+                                            }
+                                        });
+                                        if let Some(mid) = src_mid {
+                                            if let Some(src_model) =
+                                                self.doc.models.get(mid as usize).cloned()
+                                            {
+                                                let size = src_model.size();
+                                                let voxels: Vec<VoxelEdit> = src_model
+                                                    .voxels()
+                                                    .map(|v| VoxelEdit {
+                                                        x: v.x,
+                                                        y: v.y,
+                                                        z: v.z,
+                                                        index: v.index,
+                                                    })
+                                                    .collect();
+                                                let _ = vox_core::apply(
+                                                    &mut self.doc,
+                                                    &mut self.journal,
+                                                    &Command::AddModel { size },
+                                                );
+                                                let new_id = (self.doc.models.len() - 1) as i32;
+                                                let _ = vox_core::apply(
+                                                    &mut self.doc,
+                                                    &mut self.journal,
+                                                    &Command::ReplaceModel {
+                                                        model: new_id as usize,
+                                                        size,
+                                                        voxels,
+                                                    },
+                                                );
+                                                let mut new_tid: Option<i32> = None;
+                                                self.apply_scene_op("Duplicate", |g| {
+                                                    new_tid = vox_core::world::duplicate_object(
+                                                        g,
+                                                        tid,
+                                                        new_id,
+                                                        [4, 0, 0],
+                                                    );
+                                                    new_tid.is_some()
+                                                });
+                                                if let Some(nt) = new_tid {
+                                                    self.selected_node = Some(nt);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if ui.button("Hide/Show").clicked() {
+                                    if let Some(id) = self.selected_node {
+                                        let cur =
+                                            graph.node(id).map(|n| n.is_hidden()).unwrap_or(false);
+                                        self.apply_scene_op("hide toggle", |g| {
+                                            vox_core::world::set_node_hidden(g, id, !cur);
+                                            true
+                                        });
+                                    }
+                                }
+                                if ui.button("Ground").clicked() {
+                                    if let Some(id) = self.selected_node {
+                                        let msize = self.selected_model_size(&graph, id);
+                                        self.apply_scene_op("align ground", |g| {
+                                            vox_core::world::align_transform(
+                                                g,
+                                                id,
+                                                vox_core::world::AlignMode::Ground,
+                                                msize,
+                                            )
+                                        });
+                                    }
+                                }
+                                if ui.button("Center XZ").clicked() {
+                                    if let Some(id) = self.selected_node {
+                                        let msize = self.selected_model_size(&graph, id);
+                                        self.apply_scene_op("align center", |g| {
+                                            vox_core::world::align_transform(
+                                                g,
+                                                id,
+                                                vox_core::world::AlignMode::CenterXZ,
+                                                msize,
+                                            )
                                         });
                                     }
                                 }
@@ -1306,12 +1655,24 @@ impl eframe::App for VoxIceApp {
                             *offset += p;
                         }
                     }
-                    // Left-click / drag editing.
-                    if response.clicked_by(PointerButton::Primary)
+                    // Left-click / drag editing (marquee handled by drag bounds).
+                    if self.brush_mode == BrushMode::Marquee {
+                        if response.drag_started_by(PointerButton::Primary) {
+                            self.marquee_start = response.interact_pointer_pos();
+                        }
+                        if response.drag_stopped_by(PointerButton::Primary) {
+                            if let (Some(start), Some(end)) =
+                                (self.marquee_start.take(), response.interact_pointer_pos())
+                            {
+                                self.finish_marquee(rect, start, end);
+                            }
+                        }
+                    } else if response.clicked_by(PointerButton::Primary)
                         || response.dragged_by(PointerButton::Primary)
                     {
                         if let Some(pos) = response.interact_pointer_pos() {
-                            self.pick_and_apply(rect, pos);
+                            let alt = ui.ctx().input(|i| i.modifiers.alt);
+                            self.pick_and_apply(rect, pos, alt);
                         }
                     }
                 }

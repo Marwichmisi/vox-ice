@@ -1,29 +1,56 @@
-//! Deterministic CPU path tracer (Phase 5b, first slice).
+//! Deterministic CPU path tracer (Phase 5b/5c).
 //!
-//! Scope vs the reference GPU path tracer: diffuse + metal (roughness
-//! jitter) + emissive materials from the unified `MATL` dicts, uniform
-//! gradient sky, gamma output. Glass refraction, IBL `.hdr`, atmosphere,
-//! DoF and the denoiser are documented follow-ups (they need the
-//! renderer-settings decoding from `rOBJ` chunks — see audit §02).
+//! Materials from the unified `MATL` dicts: diffuse (cosine bounces),
+//! metal (roughness-jittered reflection), emissive (`_emit`×`_flux`),
+//! glass (Schlick Fresnel reflect/refract with Beer tint attenuation
+//! while inside), gradient sky or equirectangular IBL (`.hdr`), and
+//! thin-lens depth of field (`dof_radius` disc sampling around the
+//! focal plane). Atmosphere, spectral effects and the OIDN denoiser
+//! remain follow-ups (need `rOBJ` render-setting decoding).
 //!
 //! Determinism: a splitmix64 RNG seeded per (pixel, sample, seed) —
 //! same inputs always produce a byte-identical frame (tested).
 
 use vox_core::{Material, Model, Palette};
 
-use crate::raycast::{pick_voxel, Camera};
+use crate::raycast::{pick_voxel, pick_voxel_excluding, Camera};
 use crate::Frame;
 
-#[derive(Clone, Copy, Debug)]
+/// Equirectangular environment map (from a Radiance `.hdr` decode).
+#[derive(Clone, Debug)]
+pub struct IblMap {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<[f32; 3]>,
+}
+
+impl IblMap {
+    /// Nearest-sample the equirect image along `dir` (z-up world:
+    /// v=0 at +z pole, u wraps around the equator).
+    pub fn sample(&self, dir: [f32; 3]) -> [f32; 3] {
+        if self.width == 0 || self.height == 0 || self.pixels.is_empty() {
+            return [0.0; 3];
+        }
+        let u = (dir[1].atan2(dir[0]) / (2.0 * std::f32::consts::PI) + 0.5).rem_euclid(1.0);
+        let v = (dir[2].clamp(-1.0, 1.0).acos() / std::f32::consts::PI).clamp(0.0, 1.0);
+        let x = ((u * self.width as f32) as u32).min(self.width - 1);
+        let y = ((v * self.height as f32) as u32).min(self.height - 1);
+        self.pixels[(y * self.width + x) as usize]
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct PtOpts {
     pub spp: u32,
     pub bounces: u32,
     pub seed: u64,
     pub sky_top: [f32; 3],
     pub sky_bottom: [f32; 3],
-    /// Directional "sun" radiance color (added on shadow-ray misses is
-    /// out of scope for this slice; kept for API stability).
-    pub sun_color: [f32; 3],
+    pub ibl: Option<IblMap>,
+    /// Lens disc radius in world units; 0 = pinhole.
+    pub dof_radius: f32,
+    /// Focal distance along the view ray; None = distance to target.
+    pub focus_distance: Option<f32>,
 }
 
 impl Default for PtOpts {
@@ -34,7 +61,9 @@ impl Default for PtOpts {
             seed: 0xC0FFEE,
             sky_top: [0.35, 0.55, 0.85],
             sky_bottom: [0.75, 0.78, 0.80],
-            sun_color: [1.0, 0.95, 0.85],
+            ibl: None,
+            dof_radius: 0.0,
+            focus_distance: None,
         }
     }
 }
@@ -49,7 +78,6 @@ impl Rng {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     }
-    /// Uniform in [0, 1).
     fn next_f32(&mut self) -> f32 {
         (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32
     }
@@ -85,6 +113,24 @@ fn norm(v: [f32; 3]) -> [f32; 3] {
 fn mul3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] * b[0], a[1] * b[1], a[2] * b[2]]
 }
+fn reflect(d: [f32; 3], n: [f32; 3]) -> [f32; 3] {
+    sub(d, scale(n, 2.0 * dot(d, n)))
+}
+/// GLSL refract(I, N, eta); None on total internal reflection.
+fn refract(d: [f32; 3], n: [f32; 3], eta: f32) -> Option<[f32; 3]> {
+    let cosi = dot(scale(d, -1.0), n).clamp(-1.0, 1.0);
+    let k = 1.0 - eta * eta * (1.0 - cosi * cosi);
+    if k < 0.0 {
+        None
+    } else {
+        Some(norm(add(scale(d, eta), scale(n, eta * cosi - k.sqrt()))))
+    }
+}
+fn fresnel(cosi: f32, ior: f32) -> f32 {
+    let f0 = ((1.0 - ior) / (1.0 + ior)).powi(2);
+    let m = 1.0 - cosi.clamp(0.0, 1.0);
+    f0 + (1.0 - f0) * m.powi(5)
+}
 
 fn cosine_dir(n: [f32; 3], rng: &mut Rng) -> [f32; 3] {
     let u = rng.next_f32();
@@ -110,6 +156,9 @@ fn mat_float(m: &Material, key: &str, default: f32) -> f32 {
 }
 
 fn sky(dir: [f32; 3], opts: &PtOpts) -> [f32; 3] {
+    if let Some(ibl) = &opts.ibl {
+        return ibl.sample(dir);
+    }
     let t = (dir[2] * 0.5 + 0.5).clamp(0.0, 1.0);
     [
         opts.sky_bottom[0] + (opts.sky_top[0] - opts.sky_bottom[0]) * t,
@@ -117,6 +166,9 @@ fn sky(dir: [f32; 3], opts: &PtOpts) -> [f32; 3] {
         opts.sky_bottom[2] + (opts.sky_top[2] - opts.sky_bottom[2]) * t,
     ]
 }
+
+/// Glass medium state: (palette index, ior, tint, current cell).
+type Medium = (usize, f32, [f32; 3], [i32; 3]);
 
 fn trace_path(
     model: &Model,
@@ -129,11 +181,49 @@ fn trace_path(
 ) -> [f32; 3] {
     let mut throughput = [1.0f32; 3];
     let mut radiance = [0.0f32; 3];
+    let mut medium: Option<Medium> = None;
+    let mut dist_in_glass = 0.0f32;
     for _ in 0..opts.bounces {
-        let Some(hit) = pick_voxel(model, origin, dir) else {
-            let s = sky(dir, opts);
-            return add(radiance, mul3(throughput, s));
+        let hit_opt = match &medium {
+            Some((_, _, _, cell)) => pick_voxel_excluding(model, origin, dir, *cell),
+            None => pick_voxel(model, origin, dir),
         };
+        let Some(mut hit) = hit_opt else {
+            if let Some((_, _, tint, _)) = medium {
+                let att = [
+                    tint[0].powf(dist_in_glass),
+                    tint[1].powf(dist_in_glass),
+                    tint[2].powf(dist_in_glass),
+                ];
+                throughput = mul3(throughput, att);
+            }
+            return add(radiance, mul3(throughput, sky(dir, opts)));
+        };
+        let point = add(origin, scale(dir, hit.t.max(0.0)));
+        // Exiting a glass medium at this boundary: refract out (or TIR).
+        if let Some((_, gior, gtint, _)) = medium {
+            dist_in_glass += hit.t.max(0.0);
+            match refract(dir, hit.normal, gior) {
+                Some(out_dir) => {
+                    let att = [
+                        gtint[0].powf(dist_in_glass),
+                        gtint[1].powf(dist_in_glass),
+                        gtint[2].powf(dist_in_glass),
+                    ];
+                    throughput = mul3(throughput, att);
+                    dist_in_glass = 0.0;
+                    medium = None;
+                    dir = out_dir;
+                    // fall through: hit is now an outside surface
+                    // (each surface branch re-origins the ray)
+                }
+                None => {
+                    dir = reflect(dir, hit.normal);
+                    origin = add(point, scale(dir, 0.001));
+                    continue;
+                }
+            }
+        }
         let c = palette.get(hit.index);
         let albedo = [
             (c.r as f32 / 255.0).powf(2.2),
@@ -142,20 +232,48 @@ fn trace_path(
         ];
         let mat = materials.get((hit.index as usize).saturating_sub(1));
         let kind = mat.and_then(|m| m.kind()).unwrap_or("_diffuse");
-        let point = add(origin, scale(dir, hit.t.max(0.0)));
         let n = hit.normal;
         match kind {
             "_emit" => {
                 let m = mat.unwrap();
                 let intensity = mat_float(m, "_emit", 1.0) * mat_float(m, "_flux", 1.0);
-                let e = mul3(albedo, [intensity; 3]);
-                radiance = add(radiance, mul3(throughput, e));
+                radiance = add(radiance, mul3(throughput, mul3(albedo, [intensity; 3])));
                 return radiance;
+            }
+            "_glass" | "_media" => {
+                let m = mat.unwrap();
+                let ior = {
+                    let ri = mat_float(m, "_ri", 0.0);
+                    if ri > 1.0 {
+                        ri
+                    } else {
+                        mat_float(m, "_ior", 1.5)
+                    }
+                };
+                let cosi = dot(scale(dir, -1.0), n).clamp(0.0, 1.0);
+                let f = fresnel(cosi, ior);
+                if rng.next_f32() < f {
+                    dir = reflect(dir, n);
+                    origin = add(point, scale(n, 0.001));
+                } else if let Some(rd) = refract(dir, n, 1.0 / ior) {
+                    let tint = [
+                        0.65 + 0.35 * albedo[0],
+                        0.65 + 0.35 * albedo[1],
+                        0.65 + 0.35 * albedo[2],
+                    ];
+                    medium = Some((hit.index as usize, ior, tint, hit.cell));
+                    dist_in_glass = 0.0;
+                    dir = rd;
+                    origin = add(point, scale(rd, 0.001));
+                } else {
+                    dir = reflect(dir, n);
+                    origin = add(point, scale(n, 0.001));
+                }
+                let _ = &mut hit;
             }
             "_metal" => {
                 let rough = mat.map(|m| mat_float(m, "_rough", 0.1)).unwrap_or(0.1);
-                let nd = dot(dir, n);
-                let reflected = norm(sub(dir, scale(n, 2.0 * nd)));
+                let reflected = reflect(dir, n);
                 let jitter = cosine_dir(n, rng);
                 let d = norm([
                     reflected[0] + jitter[0] * rough,
@@ -167,8 +285,6 @@ fn trace_path(
                 dir = if dot(d, n) > 0.0 { d } else { reflected };
             }
             _ => {
-                // Diffuse (also the fallback for glass/cloud in this slice:
-                // documented limitation, Phase 5c adds refraction).
                 throughput = mul3(throughput, albedo);
                 origin = add(point, scale(n, 0.001));
                 dir = cosine_dir(n, rng);
@@ -203,6 +319,10 @@ pub fn render_path(
     let aspect = width as f32 / height.max(1) as f32;
     let tan_half = (cam.fov_degrees.to_radians() / 2.0).tan();
     let spp = opts.spp.max(1);
+    let focus_dist = opts.focus_distance.unwrap_or_else(|| {
+        let d = sub(cam.target, cam.eye);
+        dot(d, d).sqrt()
+    });
     let mut rgba = vec![0u8; (width * height * 4) as usize];
     for py in 0..height {
         let ndc_y = 1.0 - 2.0 * (py as f32 + 0.5) / height.max(1) as f32;
@@ -215,10 +335,9 @@ pub fn render_path(
                     ^ ((s as u64) << 40)
                     ^ 0x51AB_CDEF;
                 let mut rng = Rng(seed);
-                // Stratified jitter inside the pixel.
                 let jx = (rng.next_f32() - 0.5) / width.max(1) as f32 * 2.0;
                 let jy = (rng.next_f32() - 0.5) / height.max(1) as f32 * 2.0;
-                let dir = norm([
+                let dir0 = norm([
                     forward[0]
                         + right[0] * (ndc_x + jx) * aspect * tan_half
                         + up[0] * (ndc_y + jy) * tan_half,
@@ -229,7 +348,19 @@ pub fn render_path(
                         + right[2] * (ndc_x + jx) * aspect * tan_half
                         + up[2] * (ndc_y + jy) * tan_half,
                 ]);
-                let col = trace_path(model, palette, materials, cam.eye, dir, opts, &mut rng);
+                let (origin, dir) = if opts.dof_radius > 0.0 {
+                    let focal = add(cam.eye, scale(dir0, focus_dist));
+                    let r = opts.dof_radius * rng.next_f32().sqrt();
+                    let phi = 2.0 * std::f32::consts::PI * rng.next_f32();
+                    let o = add(
+                        cam.eye,
+                        add(scale(right, r * phi.cos()), scale(up, r * phi.sin())),
+                    );
+                    (o, norm(sub(focal, o)))
+                } else {
+                    (cam.eye, dir0)
+                };
+                let col = trace_path(model, palette, materials, origin, dir, opts, &mut rng);
                 acc = add(acc, col);
             }
             let inv = 1.0 / spp as f32;
@@ -307,5 +438,51 @@ mod tests {
             max_r >= 200,
             "emissive voxel should be bright, max r={max_r}"
         );
+    }
+
+    #[test]
+    fn glass_transmits_and_ibl_samples() {
+        // Equirect sampling sanity (u wraps atan2(y,x)).
+        let ibl = IblMap {
+            width: 2,
+            height: 1,
+            pixels: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        };
+        assert_eq!(ibl.sample([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]);
+        assert_eq!(ibl.sample([-1.0, 0.0, 0.0]), [1.0, 0.0, 0.0]);
+        // Glass voxel in front of an emissive voxel: centre pixels must
+        // receive transmitted light (brighter than pure sky gradient).
+        let mut doc = Document::default();
+        let mut m = Model::new([8, 8, 8]).unwrap();
+        m.set(4, 4, 3, 5).unwrap();
+        m.set(4, 4, 5, 9).unwrap();
+        doc.models.push(m);
+        doc.palette.set(5, Rgba::new(180, 220, 255, 255));
+        doc.palette.set(9, Rgba::new(255, 180, 60, 255));
+        doc.materials[4].props = vec![
+            ("_type".into(), "_glass".into()),
+            ("_ri".into(), "1.5".into()),
+        ];
+        doc.materials[8].props = vec![
+            ("_type".into(), "_emit".into()),
+            ("_emit".into(), "3.0".into()),
+            ("_flux".into(), "1.0".into()),
+        ];
+        let model = &doc.models[0];
+        let cam = Camera {
+            eye: [4.5, 4.5, -6.0],
+            target: [4.5, 4.5, 4.0],
+            fov_degrees: 50.0,
+            orthographic_scale: None,
+        };
+        let opts = PtOpts {
+            spp: 16,
+            bounces: 6,
+            ..Default::default()
+        };
+        let f = render_path(model, &doc.palette, &doc.materials, &cam, 32, 32, &opts);
+        let centre = f.rgba.chunks(4).nth(16 * 32 + 16).unwrap();
+        // Transmitted warm emit light should dominate the centre pixel.
+        assert!(centre[0] > 120, "glass transmission too dark: {centre:?}");
     }
 }

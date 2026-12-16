@@ -72,6 +72,12 @@ enum Cmd {
         size: u32,
         #[arg(long, default_value_t = 16)]
         spp: u32,
+        /// Radiance .hdr equirect environment for image-based lighting.
+        #[arg(long)]
+        ibl: Option<PathBuf>,
+        /// Thin-lens depth-of-field disc radius in world units (0 = off).
+        #[arg(long, default_value_t = 0.0)]
+        dof: f32,
     },
     /// Render a deterministic preview of the first model to PNG.
     RenderPreview {
@@ -525,6 +531,8 @@ fn main() -> Result<()> {
             output,
             size,
             spp,
+            ibl,
+            dof,
         } => {
             let (ice, _) = load(&input)?;
             let model = ice
@@ -533,8 +541,23 @@ fn main() -> Result<()> {
                 .first()
                 .ok_or_else(|| anyhow::anyhow!("document has no models"))?;
             let cam = vox_render::raycast::frame_camera(model, 45.0, 35.0, 50.0);
+            let ibl_map = match &ibl {
+                Some(p) => {
+                    let bytes =
+                        std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+                    let img = vox_formats::hdr::parse_hdr(&bytes).context("parsing HDR IBL")?;
+                    Some(vox_render::IblMap {
+                        width: img.width,
+                        height: img.height,
+                        pixels: img.pixels,
+                    })
+                }
+                None => None,
+            };
             let opts = vox_render::PtOpts {
                 spp,
+                ibl: ibl_map,
+                dof_radius: dof,
                 ..Default::default()
             };
             let frame = vox_render::render_path(

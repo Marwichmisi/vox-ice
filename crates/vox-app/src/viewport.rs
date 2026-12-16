@@ -407,6 +407,7 @@ pub fn paint_scene(
 type ChildTransform = (i32, [[i32; 3]; 3], [i32; 3]);
 
 /// A world-space pick: which object was hit, and where (model-local).
+#[allow(dead_code)] // shape_id kept for callers/diagnostics
 pub struct SceneHit {
     pub transform_id: i32,
     pub shape_id: i32,

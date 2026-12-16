@@ -242,6 +242,43 @@ pub fn extrude_face(
     out
 }
 
+/// Pattern brush stamp: place `pattern` voxels at `offset` (target
+/// coords, may be negative — clipped to `target_size`), rotated about
+/// z by `rot_z_turns` quarter turns. `erase` stamps zeros instead of
+/// the pattern indices (pattern-erase brush).
+pub fn pattern_stamp(
+    pattern: &crate::Model,
+    offset: [i32; 3],
+    rot_z_turns: u8,
+    erase: bool,
+    target_size: [u32; 3],
+) -> Vec<VoxelEdit> {
+    let ps = pattern.size();
+    let mut out = Vec::new();
+    for v in pattern.voxels() {
+        let (x, y) = (v.x as i32, v.y as i32);
+        let (rx, ry) = match rot_z_turns % 4 {
+            0 => (x, y),
+            1 => (ps[1] as i32 - 1 - y, x),
+            2 => (ps[0] as i32 - 1 - x, ps[1] as i32 - 1 - y),
+            _ => (y, ps[0] as i32 - 1 - x),
+        };
+        let c = [rx + offset[0], ry + offset[1], v.z as i32 + offset[2]];
+        if c.iter()
+            .zip(target_size)
+            .all(|(&val, m)| val >= 0 && (val as u32) < m)
+        {
+            out.push(VoxelEdit {
+                x: c[0] as u8,
+                y: c[1] as u8,
+                z: c[2] as u8,
+                index: if erase { 0 } else { v.index },
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,5 +321,37 @@ mod tests {
         let ext = extrude_face(&m, [1, 1, 0], [0, 0, 1], 1, 3, true, [4, 4, 2]);
         assert_eq!(ext.len(), 2);
         assert!(ext.iter().all(|v| v.z == 1 && v.index == 3));
+    }
+
+    #[test]
+    fn pattern_stamp_rotates_and_clips() {
+        let mut p = crate::Model::new([1, 1, 1]).unwrap();
+        p.set(0, 0, 0, 4).unwrap();
+        let one = pattern_stamp(&p, [1, 2, 0], 0, false, [4, 4, 4]);
+        assert_eq!(
+            one,
+            vec![VoxelEdit {
+                x: 1,
+                y: 2,
+                z: 0,
+                index: 4
+            }]
+        );
+        let erased = pattern_stamp(&p, [1, 2, 0], 0, true, [4, 4, 4]);
+        assert_eq!(erased[0].index, 0);
+        // 2x1 pattern rotated 90deg about z becomes 1x2 footprint.
+        let mut p2 = crate::Model::new([2, 1, 1]).unwrap();
+        p2.set(1, 0, 0, 9).unwrap();
+        let rot = pattern_stamp(&p2, [0, 0, 0], 1, false, [4, 4, 4]);
+        assert_eq!(
+            rot,
+            vec![VoxelEdit {
+                x: 0,
+                y: 1,
+                z: 0,
+                index: 9
+            }]
+        );
+        assert!(pattern_stamp(&p, [-1, 0, 0], 0, false, [4, 4, 4]).is_empty());
     }
 }

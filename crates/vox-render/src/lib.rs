@@ -13,8 +13,10 @@
 pub mod pt;
 pub mod raycast;
 
-pub use pt::{render_path, PtOpts};
-pub use raycast::{pick_voxel, render_model, Camera, Hit, RenderOpts, RgbaImage};
+pub use pt::{render_path, IblMap, PtOpts};
+pub use raycast::{
+    pick_voxel, pick_voxel_excluding, render_model, Camera, Hit, RenderOpts, RgbaImage,
+};
 
 /// A rendered frame: row-major RGBA8 pixels.
 #[derive(Clone, Debug, PartialEq)]

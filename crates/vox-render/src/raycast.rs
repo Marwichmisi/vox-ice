@@ -138,7 +138,7 @@ pub fn render_model(
                 ]);
                 (cam.eye, d)
             };
-            let pixel = match trace(model, origin, dir) {
+            let pixel = match trace(model, origin, dir, None) {
                 Some(hit) => {
                     let c = palette.get(hit.index);
                     let normal = hit.normal;
@@ -172,10 +172,21 @@ pub struct Hit {
 
 /// Amanatides–Woo grid traversal returning a [`Hit`] (editor picking).
 pub fn pick_voxel(model: &Model, origin: [f32; 3], dir: [f32; 3]) -> Option<Hit> {
-    trace(model, origin, dir)
+    trace(model, origin, dir, None)
 }
 
-fn trace(model: &Model, origin: [f32; 3], dir: [f32; 3]) -> Option<Hit> {
+/// Like [`pick_voxel`] but ignores one cell — used by the path tracer
+/// to step out of a glass voxel it has just entered.
+pub fn pick_voxel_excluding(
+    model: &Model,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    exclude: [i32; 3],
+) -> Option<Hit> {
+    trace(model, origin, dir, Some(exclude))
+}
+
+fn trace(model: &Model, origin: [f32; 3], dir: [f32; 3], exclude: Option<[i32; 3]>) -> Option<Hit> {
     let size = model.size();
     let mut cell = [
         origin[0].floor() as i32,
@@ -212,7 +223,7 @@ fn trace(model: &Model, origin: [f32; 3], dir: [f32; 3]) -> Option<Hit> {
     let mut last_axis = 2usize;
     let mut cur_t = 0.0f32;
     for _ in 0..(size[0] + size[1] + size[2]) as usize * 3 + 8 {
-        if inside(cell) {
+        if inside(cell) && exclude != Some(cell) {
             if let Ok(idx) = model.get(cell[0] as u32, cell[1] as u32, cell[2] as u32) {
                 if idx != 0 {
                     let mut n = [0.0f32; 3];

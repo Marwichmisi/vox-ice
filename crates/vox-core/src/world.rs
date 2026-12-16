@@ -263,6 +263,181 @@ pub fn remove_animation_frame(graph: &mut SceneGraph, frame: i32, removed_model_
     false
 }
 
+/// Duplicate a Transform+Shape object bound to `new_model_id`,
+/// translated by `delta` from the source. Returns the new transform id.
+pub fn duplicate_object(
+    graph: &mut SceneGraph,
+    transform_id: i32,
+    new_model_id: i32,
+    delta: [i32; 3],
+) -> Option<i32> {
+    let src = graph.node(transform_id)?.clone();
+    let Node::Transform {
+        child_id: src_shape,
+        frames,
+        ..
+    } = &src
+    else {
+        return None;
+    };
+    let shape = graph.node(*src_shape)?.clone();
+    let Node::Shape {
+        attrs: shape_attrs, ..
+    } = &shape
+    else {
+        return None;
+    };
+    let (tid, sid) = fresh_id_pair(graph);
+    let mut new_frames = frames.clone();
+    for f in &mut new_frames {
+        f.translation = [
+            f.translation[0] + delta[0],
+            f.translation[1] + delta[1],
+            f.translation[2] + delta[2],
+        ];
+        set_attr(
+            &mut f.attrs,
+            "_t",
+            &format!(
+                "{} {} {}",
+                f.translation[0], f.translation[1], f.translation[2]
+            ),
+        );
+    }
+    graph.nodes.push(Node::Shape {
+        id: sid,
+        attrs: shape_attrs.clone(),
+        models: vec![(new_model_id, vec![])],
+    });
+    graph.nodes.push(Node::Transform {
+        id: tid,
+        attrs: vec![],
+        child_id: sid,
+        layer_id: 0,
+        frames: new_frames,
+    });
+    // Attach beside the source: same parent group if any.
+    let mut parent: Option<usize> = None;
+    for (i, n) in graph.nodes.iter().enumerate() {
+        if let Node::Group { children, .. } = n {
+            if children.contains(&transform_id) {
+                parent = Some(i);
+            }
+        }
+    }
+    if let Some(pi) = parent {
+        if let Node::Group { children, .. } = &mut graph.nodes[pi] {
+            children.push(tid);
+        }
+    }
+    Some(tid)
+}
+
+/// Move a Transform+Shape pair to the front/back of the node order
+/// (draw-order bring first/last).
+pub fn reorder_object(graph: &mut SceneGraph, transform_id: i32, to_front: bool) -> bool {
+    let Some(Node::Transform { child_id, .. }) = graph.node(transform_id).cloned() else {
+        return false;
+    };
+    let pair: Vec<Node> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.id() == transform_id || n.id() == child_id)
+        .cloned()
+        .collect();
+    if pair.len() != 2 {
+        return false;
+    }
+    graph
+        .nodes
+        .retain(|n| n.id() != transform_id && n.id() != child_id);
+    if to_front {
+        let mut rest = std::mem::take(&mut graph.nodes);
+        graph.nodes = pair;
+        graph.nodes.append(&mut rest);
+    } else {
+        graph.nodes.extend(pair);
+    }
+    true
+}
+
+/// Align a transform so its rotated bounding box rests on z=0
+/// (Min) or is centred on x/z=0 (Center) in the target axes.
+/// `model_size` is the local size of the bound model.
+pub fn align_transform(
+    graph: &mut SceneGraph,
+    id: i32,
+    mode: AlignMode,
+    model_size: [u32; 3],
+) -> bool {
+    let Some(Node::Transform { frames, .. }) = graph.nodes.iter_mut().find(|n| n.id() == id) else {
+        return false;
+    };
+    let Some(f) = frames.first_mut() else {
+        return false;
+    };
+    let mut lo = [i32::MAX; 3];
+    let mut hi = [i32::MIN; 3];
+    for mask in 0..8u32 {
+        let corner = [
+            if mask & 1 != 0 {
+                model_size[0] as i32 - 1
+            } else {
+                0
+            },
+            if mask & 2 != 0 {
+                model_size[1] as i32 - 1
+            } else {
+                0
+            },
+            if mask & 4 != 0 {
+                model_size[2] as i32 - 1
+            } else {
+                0
+            },
+        ];
+        let p = [
+            f.rotation[0][0] * corner[0]
+                + f.rotation[0][1] * corner[1]
+                + f.rotation[0][2] * corner[2],
+            f.rotation[1][0] * corner[0]
+                + f.rotation[1][1] * corner[1]
+                + f.rotation[1][2] * corner[2],
+            f.rotation[2][0] * corner[0]
+                + f.rotation[2][1] * corner[1]
+                + f.rotation[2][2] * corner[2],
+        ];
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+        }
+    }
+    match mode {
+        AlignMode::Ground => {
+            f.translation[2] = -lo[2];
+        }
+        AlignMode::CenterXZ => {
+            f.translation[0] = -(lo[0] + hi[0]) / 2;
+            f.translation[1] = -(lo[1] + hi[1]) / 2;
+        }
+    }
+    set_attr(
+        &mut f.attrs,
+        "_t",
+        &format!(
+            "{} {} {}",
+            f.translation[0], f.translation[1], f.translation[2]
+        ),
+    );
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignMode {
+    Ground,
+    CenterXZ,
+}
+
 pub fn set_node_hidden(graph: &mut SceneGraph, id: i32, hidden: bool) {
     if let Some(n) = graph.nodes.iter_mut().find(|n| n.id() == id) {
         let attrs = match n {
@@ -565,5 +740,27 @@ mod tests {
         assert_eq!(s.voxel_count(), 0);
         let r = boolean_models(&a, &b, [0, 0, 0], BoolOp::Replace).unwrap();
         assert_eq!(r.get(0, 0, 0).unwrap(), 9);
+    }
+
+    #[test]
+    fn duplicate_align_reorder() {
+        let mut g = pack_animation(1, [0, 0, 5]);
+        let dup = duplicate_object(&mut g, 2, 7, [10, 0, 0]).expect("duplicate");
+        assert!(g.node(dup).is_some());
+        if let Some(Node::Transform { frames, .. }) = g.node(dup) {
+            assert_eq!(frames[0].translation, [10, 0, 5]);
+        }
+        assert!(align_transform(&mut g, dup, AlignMode::Ground, [4, 4, 4]));
+        if let Some(Node::Transform { frames, .. }) = g.node(dup) {
+            assert_eq!(frames[0].translation[2], 0);
+        }
+        assert!(align_transform(&mut g, dup, AlignMode::CenterXZ, [4, 4, 4]));
+        if let Some(Node::Transform { frames, .. }) = g.node(dup) {
+            assert_eq!(frames[0].translation[0], -1); // -(0+3)/2 truncates to -1
+        }
+        assert!(reorder_object(&mut g, dup, true));
+        // Pair moved to front as [shape, transform] (stored order).
+        assert_eq!(g.nodes[0].id(), dup + 1);
+        assert_eq!(g.nodes[1].id(), dup);
     }
 }
