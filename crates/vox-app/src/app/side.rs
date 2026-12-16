@@ -44,6 +44,22 @@ impl VoxIceApp {
             ui.checkbox(&mut self.mirror_x, "Mirror X");
             ui.checkbox(&mut self.mirror_y, "Mirror Y");
             ui.checkbox(&mut self.mirror_z, "Mirror Z");
+            if ui.button("Reset Mirror").clicked() {
+                self.mirror_x = false;
+                self.mirror_y = false;
+                self.mirror_z = false;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Axis:");
+            ui.checkbox(&mut self.axis_x, "X");
+            ui.checkbox(&mut self.axis_y, "Y");
+            ui.checkbox(&mut self.axis_z, "Z");
+            if ui.button("Reset Axis").clicked() {
+                self.axis_x = false;
+                self.axis_y = false;
+                self.axis_z = false;
+            }
         });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.paint_opts.edges, "Edges");
@@ -52,6 +68,10 @@ impl VoxIceApp {
             ui.checkbox(&mut self.paint_opts.wireframe, "Wireframe");
             ui.checkbox(&mut self.paint_opts.constant_shading, "Constant");
             ui.checkbox(&mut self.paint_opts.axes, "Axes");
+            ui.checkbox(&mut self.paint_opts.bg_objects, "BG Objects");
+            ui.checkbox(&mut self.paint_opts.shadow, "Shadow");
+            ui.checkbox(&mut self.paint_opts.ao, "AO");
+            ui.checkbox(&mut self.paint_opts.fade, "Fade");
         });
         ui.label("Brush mode:");
         ui.horizontal_wrapped(|ui| {
@@ -59,13 +79,16 @@ impl VoxIceApp {
             ui.selectable_value(&mut self.brush_mode, BrushMode::Box, "Box [B]");
             ui.selectable_value(&mut self.brush_mode, BrushMode::Face, "Face [F]");
             ui.selectable_value(&mut self.brush_mode, BrushMode::GeoLine, "Line [L]");
+            ui.selectable_value(&mut self.brush_mode, BrushMode::GeoSquare, "Square");
             ui.selectable_value(&mut self.brush_mode, BrushMode::GeoCircle, "Circle");
+            ui.selectable_value(&mut self.brush_mode, BrushMode::Code, "Code [C]");
             ui.selectable_value(&mut self.brush_mode, BrushMode::Select, "Select [N]");
             ui.selectable_value(&mut self.brush_mode, BrushMode::Pattern, "Pattern [P]");
-            ui.selectable_value(&mut self.brush_mode, BrushMode::Marquee, "Marquee");
+            ui.selectable_value(&mut self.brush_mode, BrushMode::Marquee, "Marquee [M]");
         });
-        ui.add(egui::Slider::new(&mut self.brush_size, 1..=16).text("Brush size"));
+        ui.add(egui::Slider::new(&mut self.brush_size, 1..=64).text("Brush size"));
         ui.checkbox(&mut self.sphere_brush, "Sphere brush stamp");
+        ui.checkbox(&mut self.brush_2d, "2D brush shape");
         if self.brush_mode == BrushMode::Pattern {
             ui.horizontal(|ui| {
                 ui.label("Pattern model:");
@@ -85,6 +108,15 @@ impl VoxIceApp {
                 }
                 ui.label(format!("rot {}x90deg", self.pattern_rot));
             });
+            ui.horizontal(|ui| {
+                ui.label(format!(
+                    "pattern offset {:?} (arrows/Page move, Home resets)",
+                    self.pattern_offset
+                ));
+                if ui.button("Reset Offset").clicked() {
+                    self.pattern_offset = [0; 3];
+                }
+            });
             if ui.button("Create Pattern from Selection").clicked() {
                 self.create_pattern_from_selection();
             }
@@ -102,7 +134,49 @@ impl VoxIceApp {
                 }
             });
         }
+        if self.brush_mode == BrushMode::Marquee {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Marquee:");
+                ui.selectable_value(&mut self.marquee_mode, MarqueeMode::Rect, "Rect");
+                ui.selectable_value(&mut self.marquee_mode, MarqueeMode::Brush, "Brush");
+                ui.selectable_value(&mut self.marquee_mode, MarqueeMode::Box, "Box");
+            });
+        }
         if self.brush_mode == BrushMode::Select {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Region:");
+                ui.selectable_value(&mut self.region_mode, RegionMode::SameColor, "Same Color");
+                ui.selectable_value(&mut self.region_mode, RegionMode::Connected, "Connected");
+            });
+            if self.region_mode == RegionMode::Connected {
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut self.region_geo, "Geo (not Color)");
+                    ui.checkbox(&mut self.region_8, "8-neighbour");
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Region Remove").clicked() {
+                    let edits: Vec<VoxelEdit> = self
+                        .selection
+                        .iter()
+                        .map(|&(x, y, z)| VoxelEdit { x, y, z, index: 0 })
+                        .collect();
+                    let m = self.selection_model;
+                    self.apply_edit(m, edits);
+                    self.selection.clear();
+                }
+                if ui.button("Region Replace").clicked() {
+                    let cmd = Command::ReplaceIndex {
+                        model: self.selection_model,
+                        from: self.region_seed,
+                        to: self.selected,
+                    };
+                    match vox_core::apply(&mut self.doc, &mut self.journal, &cmd) {
+                        Ok(n) => self.status = format!("region replaced: {n} voxel(s)"),
+                        Err(e) => self.status = format!("region replace refused: {e}"),
+                    }
+                }
+            });
             ui.label(format!("selection: {} voxel(s)", self.selection.len()));
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Fill Sel").clicked() {
@@ -134,6 +208,20 @@ impl VoxIceApp {
             });
         }
         ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Full").clicked() {
+                self.exec_console("full");
+            }
+            if ui.button("Fill").clicked() {
+                self.exec_console("fill");
+            }
+            if ui.button("Zero").clicked() {
+                self.exec_console("zero");
+            }
+            if ui.button("Fit").clicked() {
+                self.exec_console("fit");
+            }
+        });
         ui.heading(self.tr("Transform"));
         ui.horizontal_wrapped(|ui| {
             if ui.button("Flip X").clicked() {
@@ -181,6 +269,33 @@ impl VoxIceApp {
                         self.exec_console(&format!("size {} {} {}", ns[0], ns[1], ns[2]));
                     }
                 }
+            }
+            if self.size_buf_model != Some(midx) {
+                if let Some(sz) = self.doc.models.get(midx).map(|m| m.size()) {
+                    self.size_buf = sz;
+                    self.size_buf_model = Some(midx);
+                }
+            }
+            ui.add(
+                egui::DragValue::new(&mut self.size_buf[0])
+                    .range(1..=256)
+                    .prefix("SX"),
+            );
+            ui.add(
+                egui::DragValue::new(&mut self.size_buf[1])
+                    .range(1..=256)
+                    .prefix("SY"),
+            );
+            ui.add(
+                egui::DragValue::new(&mut self.size_buf[2])
+                    .range(1..=256)
+                    .prefix("SZ"),
+            );
+            if ui.button("Set Size").clicked() {
+                self.exec_console(&format!(
+                    "size {} {} {}",
+                    self.size_buf[0], self.size_buf[1], self.size_buf[2]
+                ));
             }
             if ui.button("Shrink to content").clicked() {
                 self.exec_console("shrink");

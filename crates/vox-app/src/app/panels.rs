@@ -269,41 +269,13 @@ impl VoxIceApp {
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button("Copy Material").clicked() {
-                if let Some(m) = self
-                    .doc
-                    .materials
-                    .get((self.selected as usize).saturating_sub(1))
-                {
-                    self.mat_clipboard = Some(m.props.clone());
-                    self.status = "material copied".into();
-                }
+                self.material_copy();
             }
             if ui.button("Paste Material").clicked() {
-                if let Some(props) = self.mat_clipboard.clone() {
-                    let cmd = Command::SetMaterial {
-                        id: self.selected as u16,
-                        props,
-                    };
-                    match vox_core::apply(&mut self.doc, &mut self.journal, &cmd) {
-                        Ok(_) => {
-                            self.status = "material pasted".into();
-                            self.synced_selected = 0;
-                            self.render_tex = None;
-                        }
-                        Err(e) => self.status = format!("paste refused: {e}"),
-                    }
-                }
+                self.material_paste();
             }
             if ui.button("Reset Material").clicked() {
-                let id = self.selected as u16;
-                let cmd = Command::SetMaterial {
-                    id,
-                    props: vox_core::Material::new(id).props,
-                };
-                if vox_core::apply(&mut self.doc, &mut self.journal, &cmd).is_ok() {
-                    self.synced_selected = 0;
-                    self.status = "material reset to diffuse".into();
-                }
+                self.material_reset();
             }
         });
         ui.separator();

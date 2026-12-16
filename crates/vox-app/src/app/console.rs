@@ -107,8 +107,26 @@ impl VoxIceApp {
         let arg = |i: usize| parts.get(i).copied();
         match *cmd {
             "help" => {
-                self.status = "console: set pt_mode|cam_slot · cam focus|face|x|y|z · sel_all|sel_none|sel_inv · copy|cut|paste · zero|full|fill|inv · size|shrink · flip|loop|rot90|rot|scale|x2|xh|repeat|mir|dia <axis> · dil|ero|flood · xs <path> · o <fmt> · lay_name <id> <name>".into();
+                self.status = "console: set pt_mode|cam_slot|pt_b_*|rm_b_*|b_mirror_*|b_axis_* · cam focus|face|x|y|z · sel_all|sel_none|sel_inv · copy|cut|paste · zero|full|fill|inv · size|shrink|fit · flip|loop|rot90|rot|scale|x2|xh|repeat|mir|dia <axis> · dil|ero|flood · xs <path> · task stop|status · o <fmt> · lay_name <id> <name>".into();
             }
+            "task" => match arg(1) {
+                Some("stop") => {
+                    self.pt_playing = false;
+                    self.status = "task stopped".into();
+                }
+                _ => {
+                    self.status = format!(
+                        "task: mode {:?}, PT {} ({} pass(es))",
+                        self.mode,
+                        if self.pt_playing {
+                            "playing"
+                        } else {
+                            "stopped"
+                        },
+                        self.pt_passes
+                    );
+                }
+            },
             "set" => match arg(1) {
                 Some("pt_mode") => {
                     self.mode = if self.mode == Mode::Model {
@@ -128,6 +146,41 @@ impl VoxIceApp {
                     } else {
                         self.status = "cam_slot needs 0..9".into();
                     }
+                }
+                Some(var)
+                    if var.starts_with("pt_b_")
+                        || var.starts_with("rm_b_")
+                        || var.starts_with("b_mirror_")
+                        || var.starts_with("b_axis_") =>
+                {
+                    let val: Option<bool> = arg(2).and_then(|s| match s {
+                        "0" | "false" => Some(false),
+                        "1" | "true" => Some(true),
+                        _ => None,
+                    });
+                    let flip = |cur: &mut bool| {
+                        *cur = val.unwrap_or(!*cur);
+                    };
+                    match var {
+                        "pt_b_edge" => flip(&mut self.pt_edge),
+                        "pt_b_grid" | "pt_b_gd" | "pt_b_gd_grid" => flip(&mut self.pt_ground),
+                        "pt_b_sw" => flip(&mut self.pt_sun),
+                        "pt_b_bg_c" | "pt_b_bg_a" => flip(&mut self.pt_transparent),
+                        "rm_b_edge" => flip(&mut self.paint_opts.edges),
+                        "rm_b_grid" => flip(&mut self.paint_opts.grid),
+                        "rm_b_frame" => flip(&mut self.paint_opts.frame),
+                        "rm_b_bo" => flip(&mut self.paint_opts.bg_objects),
+                        "rm_b_sw" => flip(&mut self.paint_opts.shadow),
+                        "rm_b_wire" => flip(&mut self.paint_opts.wireframe),
+                        "b_mirror_x" => flip(&mut self.mirror_x),
+                        "b_mirror_y" => flip(&mut self.mirror_y),
+                        "b_mirror_z" => flip(&mut self.mirror_z),
+                        "b_axis_x" => flip(&mut self.axis_x),
+                        "b_axis_y" => flip(&mut self.axis_y),
+                        "b_axis_z" => flip(&mut self.axis_z),
+                        _ => {}
+                    }
+                    self.status = format!("set {var} = {:?}", arg(2));
                 }
                 _ => self.status = format!("set: unsupported variable {:?}", arg(1)),
             },
@@ -175,7 +228,7 @@ impl VoxIceApp {
             "zero" => {
                 if let Some(m) = self.doc.models.get(midx) {
                     let size = m.size();
-                    self.apply_replace_model(Model::new(size).unwrap(), "zero");
+                    self.apply_replace_model_on(midx, Model::new(size).unwrap(), "zero");
                 }
             }
             "full" => {
@@ -334,7 +387,30 @@ impl VoxIceApp {
                         v.index,
                     );
                 }
-                self.apply_replace_model(fresh, "shrink");
+                self.apply_replace_model_on(midx, fresh, "shrink");
+            }
+            "fit" => {
+                // Fit Model Size: shrink the canvas to the content
+                // extent measured from the origin (voxels keep their
+                // coordinates; unlike shrink, no translation).
+                let Some(model) = self.doc.models.get(midx).cloned() else {
+                    return;
+                };
+                let mut hi = [0u32; 3];
+                for v in model.voxels() {
+                    hi[0] = hi[0].max(v.x as u32 + 1);
+                    hi[1] = hi[1].max(v.y as u32 + 1);
+                    hi[2] = hi[2].max(v.z as u32 + 1);
+                }
+                if hi == [0, 0, 0] {
+                    self.status = "fit: model empty".into();
+                    return;
+                }
+                let mut fresh = Model::new(hi).unwrap();
+                for v in model.voxels() {
+                    let _ = fresh.set(v.x as u32, v.y as u32, v.z as u32, v.index);
+                }
+                self.apply_replace_model_on(midx, fresh, "fit");
             }
             "flip" | "mir" => match arg(1).and_then(Self::axis_of) {
                 Some(a) => {

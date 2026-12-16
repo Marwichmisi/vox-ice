@@ -17,6 +17,7 @@ egui = "0.37"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde.workspace = true
 toml = "1"
+rfd = "0.18.0"
 
 # Linux .deb packaging (cargo-deb). The binary name exposed to users is
 # `vox-ice`; the Cargo binary target is `vox-app`, hence the rename asset.

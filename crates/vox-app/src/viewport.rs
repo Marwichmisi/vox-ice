@@ -30,7 +30,7 @@ fn neighbor(model: &Model, x: i32, y: i32, z: i32) -> u8 {
 type Face = (f32, [Pos2; 4], Color32);
 
 /// Display toggles (editor Display panel parity).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct PaintOpts {
     pub edges: bool,
     pub wireframe: bool,
@@ -38,6 +38,19 @@ pub struct PaintOpts {
     pub grid: bool,
     pub frame: bool,
     pub axes: bool,
+    /// Paint non-selected scene objects behind the active model.
+    pub bg_objects: bool,
+    /// Faces facing away from the key light are shadowed by
+    /// neighbouring voxels (simple occlusion, editor preview).
+    pub shadow: bool,
+    /// Per-face ambient occlusion from same-face neighbours.
+    pub ao: bool,
+    /// Distance fade toward the background at the viewport edge.
+    pub fade: bool,
+    /// Model index treated as the active (foreground) model.
+    pub active_model: usize,
+    /// Current voxel selection, highlighted on the active model.
+    pub selection: Option<std::collections::HashSet<(u8, u8, u8)>>,
 }
 
 impl Default for PaintOpts {
@@ -49,6 +62,12 @@ impl Default for PaintOpts {
             grid: true,
             frame: false,
             axes: true,
+            bg_objects: true,
+            shadow: false,
+            ao: false,
+            fade: false,
+            active_model: 0,
+            selection: None,
         }
     }
 }
@@ -58,6 +77,10 @@ struct FaceCtx<'a> {
     rot: &'a [[i32; 3]; 3],
     trans: [i32; 3],
     popts: &'a PaintOpts,
+    /// Brightness multiplier (background objects are dimmed).
+    dim: f32,
+    /// Whether this shape is the active model (selection highlight).
+    highlight_sel: bool,
 }
 
 fn collect_faces(
@@ -72,6 +95,13 @@ fn collect_faces(
     let trans = ctx.trans;
     let popts = ctx.popts;
     let light = norm([-0.45, -0.35, 0.82]);
+    // Light direction in model-local space (rot is the local->world
+    // rotation; local = R^T * world for integer rotations).
+    let light_local = norm([
+        rot[0][0] as f32 * light[0] + rot[1][0] as f32 * light[1] + rot[2][0] as f32 * light[2],
+        rot[0][1] as f32 * light[0] + rot[1][1] as f32 * light[1] + rot[2][1] as f32 * light[2],
+        rot[0][2] as f32 * light[0] + rot[1][2] as f32 * light[1] + rot[2][2] as f32 * light[2],
+    ]);
     let apply = |p: [f32; 3]| -> [f32; 3] {
         [
             rot[0][0] as f32 * p[0]
@@ -98,13 +128,76 @@ fn collect_faces(
             let n_world = apply([delta[0] as f32, delta[1] as f32, delta[2] as f32]);
             let n_off = sub(n_world, apply([0.0; 3]));
             let ndl = dot(norm(n_off), light).max(0.0);
-            let f = if popts.constant_shading {
+            let mut f = if popts.constant_shading {
                 1.0
             } else {
                 0.32 + 0.68 * ndl
             };
+            if popts.ao {
+                // Ambient occlusion: occupied neighbours around the
+                // voxel (excluding the culled outward neighbour)
+                // darken the face.
+                let mut occ = 0;
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            if (dx, dy, dz) == (0, 0, 0) || [dx, dy, dz] == delta {
+                                continue;
+                            }
+                            if neighbor(model, x + dx, y + dy, z + dz) != 0 {
+                                occ += 1;
+                            }
+                        }
+                    }
+                }
+                f *= (1.0 - 0.07 * occ as f32).max(0.35);
+            }
+            if popts.shadow {
+                // March from the face toward the light in voxel
+                // space; any occupied voxel in the way shadows it.
+                let origin = [
+                    x as f32 + 0.5 + delta[0] as f32 * 0.5,
+                    y as f32 + 0.5 + delta[1] as f32 * 0.5,
+                    z as f32 + 0.5 + delta[2] as f32 * 0.5,
+                ];
+                let mut t = 1.5f32;
+                let mut shadowed = false;
+                while t <= 24.0 {
+                    let p = [
+                        origin[0] + light_local[0] * t,
+                        origin[1] + light_local[1] * t,
+                        origin[2] + light_local[2] * t,
+                    ];
+                    let (gx, gy, gz) = (
+                        p[0].floor() as i32,
+                        p[1].floor() as i32,
+                        p[2].floor() as i32,
+                    );
+                    if (gx, gy, gz) != (x, y, z) && neighbor(model, gx, gy, gz) != 0 {
+                        shadowed = true;
+                        break;
+                    }
+                    t += 0.5;
+                }
+                if shadowed {
+                    f *= 0.45;
+                }
+            }
+            f *= ctx.dim;
             let shade = |c: u8| (c as f32 * f).round().clamp(0.0, 255.0) as u8;
-            let color = Color32::from_rgb(shade(base.r), shade(base.g), shade(base.b));
+            let mut color = Color32::from_rgb(shade(base.r), shade(base.g), shade(base.b));
+            if ctx.highlight_sel {
+                if let Some(sel) = &popts.selection {
+                    if sel.contains(&(x as u8, y as u8, z as u8)) {
+                        let hl = Color32::from_rgb(255, 220, 120);
+                        color = Color32::from_rgb(
+                            ((color.r() as u16 + hl.r() as u16) / 2) as u8,
+                            ((color.g() as u16 + hl.g() as u16) / 2) as u8,
+                            ((color.b() as u16 + hl.b() as u16) / 2) as u8,
+                        );
+                    }
+                }
+            }
             let mut pts = [Pos2::ZERO; 4];
             let mut depth = 0.0f32;
             for (i, c) in corners.iter().enumerate() {
@@ -125,7 +218,30 @@ fn collect_faces(
 fn draw_faces(ui: &egui::Ui, rect: Rect, mut faces: Vec<Face>, popts: &PaintOpts) {
     faces.sort_by(|a, b2| b2.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     let painter = ui.painter_at(rect);
-    for (_, pts, color) in faces {
+    // Distance fade: far faces blend toward the background tone.
+    let fade_range = if popts.fade && !faces.is_empty() {
+        let min_d = faces.iter().map(|f| f.0).fold(f32::INFINITY, f32::min);
+        let max_d = faces.iter().map(|f| f.0).fold(f32::NEG_INFINITY, f32::max);
+        Some((min_d, max_d))
+    } else {
+        None
+    };
+    for (depth, pts, color) in faces {
+        let color = if let Some((min_d, max_d)) = fade_range {
+            let t = if max_d > min_d {
+                ((depth - min_d) / (max_d - min_d)).clamp(0.0, 1.0) * 0.55
+            } else {
+                0.0
+            };
+            let bg = Color32::from_rgb(26, 28, 36);
+            Color32::from_rgb(
+                (color.r() as f32 * (1.0 - t) + bg.r() as f32 * t) as u8,
+                (color.g() as f32 * (1.0 - t) + bg.g() as f32 * t) as u8,
+                (color.b() as f32 * (1.0 - t) + bg.b() as f32 * t) as u8,
+            )
+        } else {
+            color
+        };
         if popts.wireframe {
             painter.add(egui::Shape::convex_polygon(
                 pts.to_vec(),
@@ -261,6 +377,8 @@ pub fn paint_model(
             rot: &[[1, 0, 0], [0, 1, 0], [0, 0, 1]],
             trans: [0; 3],
             popts,
+            dim: 1.0,
+            highlight_sel: popts.active_model == 0,
         },
         &mut faces,
     );
@@ -332,6 +450,10 @@ pub fn paint_scene(
                 .get(id)
                 .copied()
                 .unwrap_or(([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0; 3]));
+            let is_active = mid as usize == popts.active_model;
+            if !popts.bg_objects && !is_active {
+                continue;
+            }
             collect_faces(
                 model,
                 &doc.palette,
@@ -341,6 +463,8 @@ pub fn paint_scene(
                     rot: &rot,
                     trans,
                     popts,
+                    dim: if is_active { 1.0 } else { 0.55 },
+                    highlight_sel: is_active,
                 },
                 &mut faces,
             );

@@ -4,11 +4,29 @@
 use super::*;
 
 impl VoxIceApp {
-    pub(super) fn finish_marquee(&mut self, rect: egui::Rect, start: egui::Pos2, end: egui::Pos2) {
+    pub(super) fn finish_marquee(
+        &mut self,
+        rect: egui::Rect,
+        start: egui::Pos2,
+        end: egui::Pos2,
+        shift: bool,
+        alt: bool,
+    ) {
         let Some(pick) = self.pick_at(rect, start) else {
             return;
         };
         let midx = pick.midx;
+        // Brush marquee: a real stroke was already painted cell by
+        // cell during the drag (central panel); only a near-stationary
+        // click falls through to the stamp selection below.
+        if self.marquee_mode == MarqueeMode::Brush && (end - start).length() > 2.0 {
+            self.selection_model = midx;
+            self.status = format!(
+                "marquee brush: selected {} voxel(s) on model {midx}",
+                self.selection.len()
+            );
+            return;
+        }
         let graph = vox_core::scene::parse_scene(&self.doc.raw_chunks).ok();
         let has_scene = graph.as_ref().map(|g| !g.nodes.is_empty()).unwrap_or(false);
         let b = if has_scene {
@@ -43,29 +61,86 @@ impl VoxIceApp {
         let (y0, y1) = (start.y.min(end.y), start.y.max(end.y));
         let model = &self.doc.models[midx];
         let mut sel = std::collections::HashSet::new();
-        for v in model.voxels() {
-            let local = [v.x as f32 + 0.5, v.y as f32 + 0.5, v.z as f32 + 0.5];
-            let world = [
-                rot[0][0] as f32 * local[0]
-                    + rot[0][1] as f32 * local[1]
-                    + rot[0][2] as f32 * local[2]
-                    + trans[0] as f32,
-                rot[1][0] as f32 * local[0]
-                    + rot[1][1] as f32 * local[1]
-                    + rot[1][2] as f32 * local[2]
-                    + trans[1] as f32,
-                rot[2][0] as f32 * local[0]
-                    + rot[2][1] as f32 * local[1]
-                    + rot[2][2] as f32 * local[2]
-                    + trans[2] as f32,
-            ];
-            let (pos, _) = crate::camera::project(&b, rect, world);
-            if pos.x >= x0 && pos.x <= x1 && pos.y >= y0 && pos.y <= y1 {
-                sel.insert((v.x, v.y, v.z));
+        match self.marquee_mode {
+            MarqueeMode::Box => {
+                // 3D box between the press and release picks.
+                if let Some(end_pick) = self.pick_at(rect, end) {
+                    let a = pick.hit.cell;
+                    let b = end_pick.hit.cell;
+                    let lo = [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])];
+                    let hi = [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])];
+                    for x in lo[0]..=hi[0] {
+                        for y in lo[1]..=hi[1] {
+                            for z in lo[2]..=hi[2] {
+                                if x >= 0
+                                    && y >= 0
+                                    && z >= 0
+                                    && model.get(x as u32, y as u32, z as u32).unwrap_or(0) != 0
+                                {
+                                    sel.insert((x as u8, y as u8, z as u8));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            MarqueeMode::Brush => {
+                // Stroke already painted during the drag; a plain
+                // click selects the brush stamp at the pick.
+                let c = pick.hit.cell;
+                let h = (self.brush_size / 2) as i32;
+                for dx in -h..=h {
+                    for dy in -h..=h {
+                        for dz in -h..=h {
+                            let (x, y, z) = (c[0] + dx, c[1] + dy, c[2] + dz);
+                            if x >= 0
+                                && y >= 0
+                                && z >= 0
+                                && model.get(x as u32, y as u32, z as u32).unwrap_or(0) != 0
+                            {
+                                sel.insert((x as u8, y as u8, z as u8));
+                            }
+                        }
+                    }
+                }
+            }
+            MarqueeMode::Rect => {}
+        }
+        if self.marquee_mode == MarqueeMode::Rect {
+            for v in model.voxels() {
+                let local = [v.x as f32 + 0.5, v.y as f32 + 0.5, v.z as f32 + 0.5];
+                let world = [
+                    rot[0][0] as f32 * local[0]
+                        + rot[0][1] as f32 * local[1]
+                        + rot[0][2] as f32 * local[2]
+                        + trans[0] as f32,
+                    rot[1][0] as f32 * local[0]
+                        + rot[1][1] as f32 * local[1]
+                        + rot[1][2] as f32 * local[2]
+                        + trans[1] as f32,
+                    rot[2][0] as f32 * local[0]
+                        + rot[2][1] as f32 * local[1]
+                        + rot[2][2] as f32 * local[2]
+                        + trans[2] as f32,
+                ];
+                let (pos, _) = crate::camera::project(&b, rect, world);
+                if pos.x >= x0 && pos.x <= x1 && pos.y >= y0 && pos.y <= y1 {
+                    sel.insert((v.x, v.y, v.z));
+                }
             }
         }
         self.selection_model = midx;
-        self.selection = sel;
+        // Reference modifiers: plain replaces, SHIFT adds,
+        // SHIFT+ALT removes from the current selection.
+        if shift && alt {
+            for c in &sel {
+                self.selection.remove(c);
+            }
+        } else if shift {
+            self.selection.extend(sel);
+        } else {
+            self.selection = sel;
+        }
         self.status = format!(
             "marquee: selected {} voxel(s) on model {midx}",
             self.selection.len()
@@ -619,6 +694,20 @@ impl VoxIceApp {
                 }
                 return;
             }
+            BrushMode::GeoSquare => {
+                match self.pending.take() {
+                    None => {
+                        self.pending = Some(cell);
+                        self.status = "square: first corner set, click opposite corner".into();
+                    }
+                    Some(a) => {
+                        let edits =
+                            vox_core::ops::square_outline_edits(a, cell, paint_index, model.size());
+                        self.apply_edit_mirrored(midx, edits);
+                    }
+                }
+                return;
+            }
             BrushMode::GeoCircle => {
                 let axis = (0..3)
                     .max_by(|&x, &y| {
@@ -641,13 +730,57 @@ impl VoxIceApp {
             }
             BrushMode::Select => {
                 self.selection_model = midx;
+                let alt_key = alt;
                 if dragging {
-                    // Brush-select stroke: add the picked cell.
-                    self.selection
-                        .insert((cell[0] as u8, cell[1] as u8, cell[2] as u8));
+                    // Brush-select stroke (reference: SHIFT add,
+                    // SHIFT+ALT remove) over the brush stamp.
+                    let h = self.brush_size / 2;
+                    let lo = [
+                        cell[0].saturating_sub(h),
+                        cell[1].saturating_sub(h),
+                        cell[2].saturating_sub(h),
+                    ];
+                    let hi = [
+                        (lo[0] + self.brush_size - 1).min(model.size()[0] - 1),
+                        (lo[1] + self.brush_size - 1).min(model.size()[1] - 1),
+                        (lo[2] + self.brush_size - 1).min(model.size()[2] - 1),
+                    ];
+                    for e in vox_core::ops::box_edits(lo, hi, 1, model.size()) {
+                        let key = (e.x, e.y, e.z);
+                        if shift && alt_key {
+                            self.selection.remove(&key);
+                        } else {
+                            self.selection.insert(key);
+                        }
+                    }
                 } else {
-                    let region = vox_core::ops::flood_region(model, cell, true);
-                    self.selection = region.into_iter().collect();
+                    self.region_seed = model.get(cell[0], cell[1], cell[2]).unwrap_or(0);
+                    let region = match self.region_mode {
+                        RegionMode::SameColor => {
+                            let seed_idx = model.get(cell[0], cell[1], cell[2]).unwrap_or(0);
+                            model
+                                .voxels()
+                                .filter(|v| v.index == seed_idx && seed_idx != 0)
+                                .map(|v| (v.x, v.y, v.z))
+                                .collect::<Vec<_>>()
+                        }
+                        RegionMode::Connected => vox_core::ops::flood_region_ex(
+                            model,
+                            cell,
+                            true,
+                            self.region_geo,
+                            self.region_8,
+                        ),
+                    };
+                    if shift && alt_key {
+                        for c in region {
+                            self.selection.remove(&c);
+                        }
+                    } else if shift {
+                        self.selection.extend(region);
+                    } else {
+                        self.selection = region.into_iter().collect();
+                    }
                 }
                 self.status = format!("selected {} voxel(s)", self.selection.len());
                 return;
@@ -664,9 +797,9 @@ impl VoxIceApp {
                     (ps[0], ps[1])
                 };
                 let offset = [
-                    cell[0] as i32 - (rw / 2) as i32,
-                    cell[1] as i32 - (rh / 2) as i32,
-                    cell[2] as i32,
+                    cell[0] as i32 - (rw / 2) as i32 + self.pattern_offset[0],
+                    cell[1] as i32 - (rh / 2) as i32 + self.pattern_offset[1],
+                    cell[2] as i32 + self.pattern_offset[2],
                 ];
                 let edits = vox_core::ops::pattern_stamp(
                     &pattern,
@@ -678,13 +811,106 @@ impl VoxIceApp {
                 self.apply_edit_mirrored(midx, edits);
                 return;
             }
+            BrushMode::Code => {
+                // Voxel Shader Mode [C]: run the XS panel shader over
+                // the whole model, commit only the brush region.
+                let src = match std::fs::read_to_string(&self.xs_path) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.status = format!("code brush: shader not readable: {e}");
+                        return;
+                    }
+                };
+                let params = vox_core::xs::XsParams {
+                    sels: vec![self.selected],
+                    color_index: self.selected,
+                    mirror: [self.mirror_x, self.mirror_y, self.mirror_z],
+                    axis: [self.axis_x, self.axis_y, self.axis_z],
+                    rand: vox_core::xs::xs_rand_step(&mut self.xs_rand_state),
+                    ..Default::default()
+                };
+                match vox_core::xs::apply_xs(model, &self.doc.palette, &src, &params) {
+                    Ok(out) => {
+                        let half = (self.brush_size / 2) as i32;
+                        let in_region = |x: u8, y: u8, z: u8| {
+                            let d = [
+                                x as i32 - cell[0] as i32,
+                                y as i32 - cell[1] as i32,
+                                z as i32 - cell[2] as i32,
+                            ];
+                            if self.sphere_brush {
+                                d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= (half + 1) * (half + 1)
+                            } else {
+                                d.iter().all(|v| v.abs() <= half)
+                            }
+                        };
+                        let mut edits = Vec::new();
+                        for v in out.voxels() {
+                            if !in_region(v.x, v.y, v.z) {
+                                continue;
+                            }
+                            let idx = if eff_tool == Tool::Erase {
+                                if v.index != 0 {
+                                    0
+                                } else {
+                                    continue;
+                                }
+                            } else {
+                                v.index
+                            };
+                            edits.push(VoxelEdit {
+                                x: v.x,
+                                y: v.y,
+                                z: v.z,
+                                index: idx,
+                            });
+                        }
+                        // Erase also clears voxels the shader turned
+                        // off inside the region (Attach semantics).
+                        if eff_tool != Tool::Erase {
+                            for v in model.voxels() {
+                                if in_region(v.x, v.y, v.z)
+                                    && out.get(v.x as u32, v.y as u32, v.z as u32).unwrap_or(0) == 0
+                                {
+                                    edits.push(VoxelEdit {
+                                        x: v.x,
+                                        y: v.y,
+                                        z: v.z,
+                                        index: 0,
+                                    });
+                                }
+                            }
+                        }
+                        self.apply_edit_mirrored(midx, edits);
+                    }
+                    Err(e) => self.status = format!("code brush refused: {e}"),
+                }
+                return;
+            }
             BrushMode::Marquee => {
                 // Handled by drag start/stop in the central panel.
                 return;
             }
         }
-        // Voxel stamp honoring brush size/shape (cube or sphere).
+        // Voxel stamp honoring brush size/shape (cube or sphere);
+        // the 2D shape (b_vox_vol) flattens the stamp onto the plane
+        // through the stamp centre, normal to the picked face.
+        let flat_axis = (0..3)
+            .max_by(|&x, &y| {
+                hit.normal[x]
+                    .abs()
+                    .partial_cmp(&hit.normal[y].abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .unwrap_or(2);
         let stamp = |center: [u32; 3], index: u8| -> Vec<VoxelEdit> {
+            let flat = |mut v: Vec<VoxelEdit>| -> Vec<VoxelEdit> {
+                if self.brush_2d && self.brush_size > 1 {
+                    let c = [center[0] as u8, center[1] as u8, center[2] as u8][flat_axis];
+                    v.retain(|e| [e.x, e.y, e.z][flat_axis] == c);
+                }
+                v
+            };
             if self.brush_size <= 1 {
                 return vec![VoxelEdit {
                     x: center[0] as u8,
@@ -694,7 +920,7 @@ impl VoxIceApp {
                 }];
             }
             if self.sphere_brush {
-                vox_core::ops::sphere_edits(
+                flat(vox_core::ops::sphere_edits(
                     [
                         center[0] as f32 + 0.5,
                         center[1] as f32 + 0.5,
@@ -703,7 +929,7 @@ impl VoxIceApp {
                     self.brush_size as f32 / 2.0,
                     index,
                     model.size(),
-                )
+                ))
             } else {
                 let h = self.brush_size / 2;
                 let lo = [
@@ -716,7 +942,7 @@ impl VoxIceApp {
                     (lo[1] + self.brush_size - 1).min(model.size()[1] - 1),
                     (lo[2] + self.brush_size - 1).min(model.size()[2] - 1),
                 ];
-                vox_core::ops::box_edits(lo, hi, index, model.size())
+                flat(vox_core::ops::box_edits(lo, hi, index, model.size()))
             }
         };
         let edits = match eff_tool {

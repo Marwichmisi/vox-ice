@@ -34,10 +34,58 @@ enum BrushMode {
     Box,
     Face,
     GeoLine,
+    GeoSquare,
     GeoCircle,
     Select,
     Pattern,
     Marquee,
+    /// XS shader brush (reference `b_mode code`, key C): applies the
+    /// shader from the XS panel, committing only the brush region.
+    Code,
+}
+
+/// World-editor brush (reference `b_obj`): move objects, marquee
+/// object select, wrap placement, pattern placement (keys M/N/P).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorldBrush {
+    Move,
+    Marquee,
+    Wrap,
+    Pattern,
+}
+
+/// Marquee select flavour (reference `b_msel`): screen rect, brush
+/// stroke, or 3D box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarqueeMode {
+    Rect,
+    Brush,
+    Box,
+}
+
+/// Region-select flavour (reference `b_region`): same palette colour
+/// everywhere, or the connected region (colour/geo, 4/8 neighbours).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RegionMode {
+    SameColor,
+    Connected,
+}
+
+/// Snapshot of one copied world object (Ctrl+C/V/X in world editor).
+#[derive(Clone)]
+struct ObjClipboard {
+    /// Cloned Transform node (frames/attrs), child id remapped on paste.
+    transform: vox_core::scene::Node,
+    /// Cloned Shape node (model list remapped on paste).
+    shape: vox_core::scene::Node,
+    /// Cloned bound model (used for deep paste).
+    model: Model,
+    /// Source model index (used for reference paste).
+    src_model_id: i32,
+    /// Parent group id at copy time, if any.
+    parent_group: Option<i32>,
+    /// true = paste gets a fresh model copy, false = shared reference.
+    deep: bool,
 }
 
 /// Result of a viewport pick (model index + local hit + owning transform).
@@ -217,6 +265,33 @@ pub struct VoxIceApp {
     prefs: prefs::Prefs,
     dict: std::collections::HashMap<String, String>,
     multi_sel: Vec<i32>,
+    /// Entered scene-graph level (Tab/Shift+Tab `olevel`, W-02).
+    entered_group: Option<i32>,
+    world_brush: WorldBrush,
+    obj_clipboard: Option<ObjClipboard>,
+    axis_x: bool,
+    axis_y: bool,
+    axis_z: bool,
+    pattern_offset: [i32; 3],
+    brush_2d: bool,
+    wrap_space: [i32; 3],
+    region_mode: RegionMode,
+    region_geo: bool,
+    region_8: bool,
+    /// Colour index under the last region-select click (Region Replace).
+    region_seed: u8,
+    size_buf: [u32; 3],
+    size_buf_model: Option<usize>,
+    marquee_mode: MarqueeMode,
+    pt_edge: bool,
+    pt_ground: bool,
+    pt_sun: bool,
+    pt_transparent: bool,
+    /// A window screenshot requested via Ctrl+6 lands here.
+    snap_pending: std::sync::Arc<std::sync::Mutex<Option<egui::ColorImage>>>,
+    /// Persistent XS RNG state (reference VoxelShader command object;
+    /// advanced once per shader apply, REA 09 §5).
+    xs_rand_state: [u32; 4],
     selected_layer: i32,
     layer_name_buf: String,
     console_visible: bool,
@@ -311,6 +386,28 @@ impl Default for VoxIceApp {
             prefs: prefs::load(),
             dict: std::collections::HashMap::new(),
             multi_sel: Vec::new(),
+            entered_group: None,
+            world_brush: WorldBrush::Move,
+            obj_clipboard: None,
+            axis_x: false,
+            axis_y: false,
+            axis_z: false,
+            pattern_offset: [0; 3],
+            brush_2d: false,
+            wrap_space: [0; 3],
+            region_mode: RegionMode::SameColor,
+            region_geo: false,
+            region_8: false,
+            region_seed: 0,
+            size_buf: [32; 3],
+            size_buf_model: None,
+            marquee_mode: MarqueeMode::Rect,
+            pt_edge: false,
+            pt_ground: true,
+            pt_sun: true,
+            pt_transparent: false,
+            snap_pending: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            xs_rand_state: vox_core::xs::XS_RAND_SEED,
             selected_layer: 0,
             layer_name_buf: String::new(),
             console_visible: false,
@@ -435,7 +532,137 @@ impl VoxIceApp {
         }
     }
 
+    /// Native open dialog (Ctrl+O / Open button) via rfd (verified
+    /// via Context7; XDG Portal backend by default on Linux).
+    fn open_dialog(&mut self) {
+        let dir = self
+            .current_path
+            .as_ref()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let picked = rfd::FileDialog::new()
+            .add_filter("Voxel project", &["vox", "ice"])
+            .set_directory(&dir)
+            .pick_file();
+        if let Some(p) = picked {
+            self.load_from(&p);
+        }
+    }
+
+    /// Native save-as dialog (Ctrl+Shift+S). Extension-less picks
+    /// default to `.vox` (the reference project extension).
+    fn save_as_dialog(&mut self) {
+        let stem = self
+            .current_path
+            .as_ref()
+            .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "model.vox".into());
+        let dir = self
+            .current_path
+            .as_ref()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let picked = rfd::FileDialog::new()
+            .add_filter("Voxel project", &["vox", "ice"])
+            .set_directory(&dir)
+            .set_file_name(&stem)
+            .save_file();
+        if let Some(mut p) = picked {
+            if p.extension().is_none() {
+                p.set_extension("vox");
+            }
+            self.save_to_path(&p);
+        }
+    }
+
+    /// Ctrl+P `new`: fresh document, autosave discarded.
+    fn new_project(&mut self) {
+        let _ = std::fs::remove_file("autosave.vox");
+        *self = Self::default();
+        self.status = "new document".into();
+    }
+
+    /// Ctrl+Shift+P `dup`: write `{stem}-copy.{ext}` beside the
+    /// current file and open the copy.
+    fn duplicate_project(&mut self) {
+        let src = self
+            .current_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&self.path_text));
+        let stem = src
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "project".into());
+        let ext = src
+            .extension()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "vox".into());
+        let copy = src.with_file_name(format!("{stem}-copy.{ext}"));
+        match self.doc_bytes_for(&copy) {
+            Some(bytes) => match std::fs::write(&copy, &bytes) {
+                Ok(()) => {
+                    self.status = format!("duplicated -> {}", copy.display());
+                    self.load_from(&copy);
+                }
+                Err(e) => self.status = format!("duplicate failed: {e}"),
+            },
+            None => self.status = "duplicate: set a .vox/.ice path first".into(),
+        }
+    }
+
+    /// `snap scene` (key 6): raycast PNG of the first model.
+    fn snap_scene_png(&mut self) {
+        if let Some(m) = self.doc.models.first().cloned() {
+            let size = self.render_size.min(self.prefs.render_buffer.max(64));
+            let f = self.render_current_frame(&m, size, 0);
+            self.save_frame_png(
+                &f,
+                std::path::Path::new(&self.prefs.export_dir)
+                    .join("snap.png")
+                    .as_path(),
+                "snap",
+            );
+        } else {
+            self.status = "snap: no model".into();
+        }
+    }
+
+    /// `snap` (Ctrl+6): screenshot of the whole window (egui).
+    fn snap_window(&mut self, ctx: &egui::Context) {
+        let slot = self.snap_pending.clone();
+        ctx.request_screenshot(move |img: std::sync::Arc<egui::ColorImage>| {
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some((*img).clone());
+            }
+        });
+        self.status = "snap window: capturing…".into();
+    }
+
+    /// Drain a completed window screenshot into `export/window.png`.
+    fn drain_window_snap(&mut self) {
+        let img = self.snap_pending.lock().ok().and_then(|mut g| g.take());
+        let Some(img) = img else { return };
+        let [w, h] = img.size;
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for p in &img.pixels {
+            rgba.extend_from_slice(&p.to_srgba_unmultiplied());
+        }
+        if let Some(raw) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
+            let dir = std::path::PathBuf::from(&self.prefs.export_dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join("window.png");
+            match raw.save(&path) {
+                Ok(()) => self.status = format!("snap window: wrote {}", path.display()),
+                Err(e) => self.status = format!("snap window failed: {e}"),
+            }
+        }
+    }
+
     fn apply_replace_model(&mut self, new_model: Model, label: &str) {
+        self.apply_replace_model_on(0, new_model, label);
+    }
+
+    fn apply_replace_model_on(&mut self, midx: usize, new_model: Model, label: &str) {
         let edits: Vec<VoxelEdit> = new_model
             .voxels()
             .map(|v| VoxelEdit {
@@ -446,7 +673,7 @@ impl VoxIceApp {
             })
             .collect();
         let cmd = Command::ReplaceModel {
-            model: 0,
+            model: midx,
             size: new_model.size(),
             voxels: edits,
         };
@@ -482,6 +709,9 @@ impl VoxIceApp {
         let params = vox_core::xs::XsParams {
             sels: vec![self.selected],
             color_index: self.selected,
+            mirror: [self.mirror_x, self.mirror_y, self.mirror_z],
+            axis: [self.axis_x, self.axis_y, self.axis_z],
+            rand: vox_core::xs::xs_rand_step(&mut self.xs_rand_state),
             ..Default::default()
         };
         match vox_core::xs::apply_xs(&model, &self.doc.palette, &src, &params) {
@@ -532,6 +762,16 @@ impl VoxIceApp {
     /// Reload picker/material widgets from document state when the
     /// selected palette index changed.
     fn sync_from_selection(&mut self) {
+        // Viewport selection/active-model sync (before the early
+        // return below): rebuild the highlight set when its size or
+        // the active model changed.
+        self.paint_opts.active_model = self.selection_model;
+        let cur_len = self.paint_opts.selection.as_ref().map(|s| s.len());
+        if self.selection.is_empty() {
+            self.paint_opts.selection = None;
+        } else if cur_len != Some(self.selection.len()) {
+            self.paint_opts.selection = Some(self.selection.clone());
+        }
         if self.synced_selected == self.selected && self.selected != 0 {
             return;
         }
@@ -599,6 +839,49 @@ impl VoxIceApp {
                 self.render_tex = None;
             }
             Err(e) => self.status = format!("material refused: {e}"),
+        }
+    }
+
+    /// Renderer material clipboard (`mtl_copy`, Ctrl+C in Render mode).
+    fn material_copy(&mut self) {
+        if let Some(m) = self
+            .doc
+            .materials
+            .get((self.selected as usize).saturating_sub(1))
+        {
+            self.mat_clipboard = Some(m.props.clone());
+            self.status = "material copied".into();
+        }
+    }
+
+    /// Renderer material clipboard paste (`mtl_paste`, Ctrl+V).
+    fn material_paste(&mut self) {
+        if let Some(props) = self.mat_clipboard.clone() {
+            let cmd = Command::SetMaterial {
+                id: self.selected as u16,
+                props,
+            };
+            match vox_core::apply(&mut self.doc, &mut self.journal, &cmd) {
+                Ok(_) => {
+                    self.status = "material pasted".into();
+                    self.synced_selected = 0;
+                    self.render_tex = None;
+                }
+                Err(e) => self.status = format!("paste refused: {e}"),
+            }
+        }
+    }
+
+    /// Renderer material reset (`mtl_reset`, Ctrl+R).
+    fn material_reset(&mut self) {
+        let id = self.selected as u16;
+        let cmd = Command::SetMaterial {
+            id,
+            props: vox_core::Material::new(id).props,
+        };
+        if vox_core::apply(&mut self.doc, &mut self.journal, &cmd).is_ok() {
+            self.synced_selected = 0;
+            self.status = "material reset to diffuse".into();
         }
     }
 

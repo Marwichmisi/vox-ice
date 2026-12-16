@@ -14,9 +14,12 @@ impl VoxIceApp {
             let opts = vox_render::PtOpts {
                 spp: self.render_spp,
                 seed: 0xC0FFEE ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                ground: self.pt_ground,
+                sun_enabled: self.pt_sun,
+                transparent_bg: self.pt_transparent,
                 ..Default::default()
             };
-            return vox_render::render_path(
+            let mut frame = vox_render::render_path(
                 model,
                 &self.doc.palette,
                 &self.doc.materials,
@@ -25,6 +28,10 @@ impl VoxIceApp {
                 size,
                 &opts,
             );
+            if self.pt_edge {
+                edge_darken(&mut frame);
+            }
+            return frame;
         }
         match self.render_shape {
             RenderShape::Cube => vox_render::render_model(
@@ -125,6 +132,7 @@ impl eframe::App for VoxIceApp {
         if let Some(p) = dropped.first() {
             self.load_from(p);
         }
+        self.drain_window_snap();
         self.load_icons(ui.ctx());
         self.sync_from_selection();
         // Animation playback advance (UI-time only; core stays deterministic).
@@ -230,90 +238,379 @@ impl eframe::App for VoxIceApp {
                     self.status = if shift { "redo".into() } else { "undo".into() };
                 }
             }
+            // Project keys (hotkey.txt global): Ctrl+O open,
+            // Ctrl+S save, Ctrl+Shift+S save-as, Ctrl+P new,
+            // Ctrl+Shift+P duplicate project.
+            let key_o = ui.ctx().input(|i| i.key_pressed(egui::Key::O));
+            let key_p = ui.ctx().input(|i| i.key_pressed(egui::Key::P));
+            let shift_now = ui.ctx().input(|i| i.modifiers.shift);
+            if ctrl && key_o && !shift_now {
+                self.open_dialog();
+            }
+            if ctrl && key_p {
+                if shift_now {
+                    self.duplicate_project();
+                } else {
+                    self.new_project();
+                }
+            }
             if ctrl && key_s {
-                if let Some(p) = self.current_path.clone() {
+                if shift_now {
+                    self.save_as_dialog();
+                } else if let Some(p) = self.current_path.clone() {
                     self.save_to_path(&p);
                 } else if !self.path_text.is_empty() {
                     let p = PathBuf::from(&self.path_text);
                     self.save_to_path(&p);
+                } else {
+                    self.save_as_dialog();
+                }
+            }
+            // F12 `reset`: camera back to the default view.
+            if ui.ctx().input(|i| i.key_pressed(egui::Key::F12)) {
+                self.camera = crate::camera::OrbitCamera::default();
+                self.status = "camera reset".into();
+            }
+            // Ctrl+PLUS/MINUS `ui inc`: interface scale ±0.125.
+            if ctrl {
+                let (kplus, kminus) = ui.ctx().input(|i| {
+                    (
+                        i.key_pressed(egui::Key::Plus),
+                        i.key_pressed(egui::Key::Minus),
+                    )
+                });
+                if kplus || kminus {
+                    let d = if kplus { 0.125 } else { -0.125 };
+                    self.prefs.ui_scale = (self.prefs.ui_scale + d).clamp(0.5, 2.5);
+                    ui.ctx().set_pixels_per_point(self.prefs.ui_scale);
+                    self.status = format!("ui scale {:.3}", self.prefs.ui_scale);
+                }
+            }
+            // Animation stepping (hotkey.txt global): ','/'.' step
+            // time, Ctrl+','/'.' step keyframes, Ctrl+Shift first/last.
+            {
+                let (kcomma, kperiod) = ui.ctx().input(|i| {
+                    (
+                        i.key_pressed(egui::Key::Comma),
+                        i.key_pressed(egui::Key::Period),
+                    )
+                });
+                if (kcomma || kperiod) && anim_count > 0 {
+                    let dir: i32 = if kperiod { 1 } else { -1 };
+                    if ctrl && shift_now {
+                        self.anim_frame = if dir > 0 { anim_count - 1 } else { 0 };
+                    } else if ctrl {
+                        let frames: Vec<usize> = {
+                            let mut v: Vec<usize> =
+                                vox_core::scene::parse_scene(&self.doc.raw_chunks)
+                                    .map(|g| {
+                                        g.nodes
+                                            .iter()
+                                            .filter_map(|n| match n {
+                                                vox_core::scene::Node::Shape { models, .. } => {
+                                                    models.first().and_then(|(m, attrs)| {
+                                                        attrs
+                                                            .iter()
+                                                            .find(|(k, _)| k == "_f")
+                                                            .and_then(|(_, v)| {
+                                                                v.parse::<usize>().ok()
+                                                            })
+                                                            .map(|f| (f, *m as usize))
+                                                    })
+                                                }
+                                                _ => None,
+                                            })
+                                            .collect::<Vec<_>>()
+                                    })
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|(f, _)| f)
+                                    .collect();
+                            v.sort_unstable();
+                            v.dedup();
+                            v
+                        };
+                        if !frames.is_empty() {
+                            let pos = frames
+                                .iter()
+                                .position(|f| *f >= self.anim_frame)
+                                .unwrap_or(frames.len() - 1);
+                            let idx = if dir > 0 {
+                                (pos + 1).min(frames.len() - 1)
+                            } else {
+                                pos.saturating_sub(1)
+                            };
+                            self.anim_frame = frames[idx];
+                        }
+                    } else {
+                        self.anim_frame =
+                            ((self.anim_frame as i32 + dir).rem_euclid(anim_count as i32)) as usize;
+                    }
+                    self.status = format!("anim frame {}/{anim_count}", self.anim_frame + 1);
                 }
             }
             if ctrl {
-                let (kc, kv, kx) = ui.ctx().input(|i| {
+                let (kc, kv, kx, kr) = ui.ctx().input(|i| {
                     (
                         i.key_pressed(egui::Key::C),
                         i.key_pressed(egui::Key::V),
                         i.key_pressed(egui::Key::X),
+                        i.key_pressed(egui::Key::R),
                     )
                 });
-                if kc {
-                    self.copy_selection();
-                } else if kv {
-                    self.paste_clipboard();
-                } else if kx {
-                    self.cut_selection();
+                if self.mode == Mode::Render {
+                    // Renderer context: material clipboard.
+                    if kc {
+                        self.material_copy();
+                    } else if kv {
+                        self.material_paste();
+                    } else if kr {
+                        self.material_reset();
+                    }
+                } else if self.world_mode {
+                    // World-editor context: object clipboard.
+                    if kc {
+                        self.world_copy_object(!shift_now);
+                    } else if kv {
+                        self.world_paste_object();
+                    } else if kx {
+                        self.world_cut_object();
+                    }
+                } else {
+                    // Model-editor context: voxel clipboard.
+                    if kc {
+                        self.copy_selection();
+                    } else if kv {
+                        self.paste_clipboard();
+                    } else if kx {
+                        self.cut_selection();
+                    }
                 }
             }
-            // Tool keys T/R/G and palette stepping 1/2 (model context).
-            let (b_attach, b_erase, b_paint) = (
-                self.key_for("attach", egui::Key::T),
-                self.key_for("erase", egui::Key::R),
-                self.key_for("paint", egui::Key::G),
-            );
-            let (kt, kr, kg, k1, k2) = ui.ctx().input(|i| {
+            // Palette stepping (hotkey.txt global): '1' = index -1,
+            // '2' = index -2. Ctrl+1/2/3 toggle mirror planes
+            // (supplemental, no reference binding conflicts here).
+            let (k1, k2, k3) = ui.ctx().input(|i| {
                 (
-                    i.key_pressed(b_attach),
-                    i.key_pressed(b_erase),
-                    i.key_pressed(b_paint),
                     i.key_pressed(egui::Key::Num1),
                     i.key_pressed(egui::Key::Num2),
+                    i.key_pressed(egui::Key::Num3),
                 )
             });
-            if kt {
-                self.tool = Tool::Attach;
-            } else if kr {
-                self.tool = Tool::Erase;
-            } else if kg {
-                self.tool = Tool::Paint;
-            } else if k1 {
-                self.selected = self.selected.wrapping_sub(1).max(1);
-            } else if k2 {
-                self.selected = self.selected.saturating_add(1);
+            if ctrl {
+                if k1 {
+                    self.mirror_x = !self.mirror_x;
+                    self.status = format!("mirror X {}", self.mirror_x);
+                } else if k2 {
+                    self.mirror_y = !self.mirror_y;
+                    self.status = format!("mirror Y {}", self.mirror_y);
+                } else if k3 {
+                    self.mirror_z = !self.mirror_z;
+                    self.status = format!("mirror Z {}", self.mirror_z);
+                }
+            } else {
+                // Model-editor context only (world G is ground).
+                let (b_attach, b_erase, b_paint) = (
+                    self.key_for("attach", egui::Key::T),
+                    self.key_for("erase", egui::Key::R),
+                    self.key_for("paint", egui::Key::G),
+                );
+                let (kt, kr, kg) = ui.ctx().input(|i| {
+                    (
+                        i.key_pressed(b_attach),
+                        i.key_pressed(b_erase),
+                        i.key_pressed(b_paint),
+                    )
+                });
+                if !self.world_mode {
+                    if kt {
+                        self.tool = Tool::Attach;
+                    } else if kr {
+                        self.tool = Tool::Erase;
+                    } else if kg {
+                        self.tool = Tool::Paint;
+                    }
+                }
+                if k1 {
+                    self.selected = self.selected.saturating_sub(1).max(1);
+                } else if k2 {
+                    self.selected = self.selected.saturating_sub(2).max(1);
+                }
             }
-            // Brush modes (hotkey parity): V vox, F face, B box, L geo-line, N region select.
-            let (b_vox, b_face, b_box, b_geo, b_select) = (
-                self.key_for("vox", egui::Key::V),
-                self.key_for("face", egui::Key::F),
-                self.key_for("box", egui::Key::B),
-                self.key_for("geo", egui::Key::L),
-                self.key_for("select", egui::Key::N),
-            );
-            let (kv, kf, kb, kl, kn, k7, k8) = ui.ctx().input(|i| {
+            // Brush modes + selection/edit keys (model-editor context).
+            if self.mode == Mode::Model && !self.world_mode {
+                let (b_vox, b_face, b_box, b_geo, b_select) = (
+                    self.key_for("vox", egui::Key::V),
+                    self.key_for("face", egui::Key::F),
+                    self.key_for("box", egui::Key::B),
+                    self.key_for("geo", egui::Key::L),
+                    self.key_for("select", egui::Key::N),
+                );
+                let (kv, kf, kb, kl, kc_key, kp_key, km_key, kn_key) = ui.ctx().input(|i| {
+                    (
+                        i.key_pressed(b_vox),
+                        i.key_pressed(b_face),
+                        i.key_pressed(b_box),
+                        i.key_pressed(b_geo),
+                        i.key_pressed(egui::Key::C),
+                        i.key_pressed(egui::Key::P),
+                        i.key_pressed(egui::Key::M),
+                        i.key_pressed(b_select),
+                    )
+                });
+                if !ctrl {
+                    if kv {
+                        self.brush_mode = BrushMode::Vox;
+                    } else if kf {
+                        self.brush_mode = BrushMode::Face;
+                    } else if kb {
+                        self.brush_mode = BrushMode::Box;
+                    } else if kl {
+                        self.brush_mode = BrushMode::GeoLine;
+                    } else if kc_key {
+                        self.brush_mode = BrushMode::Code;
+                    } else if kp_key {
+                        self.brush_mode = BrushMode::Pattern;
+                    } else if km_key {
+                        self.brush_mode = BrushMode::Marquee;
+                    } else if kn_key {
+                        self.brush_mode = BrushMode::Select;
+                    }
+                }
+                // Selection keys Ctrl+A/D/I (sel_all/sel_none/sel_inv).
+                if ctrl {
+                    let (ka, kd, ki) = ui.ctx().input(|i| {
+                        (
+                            i.key_pressed(egui::Key::A),
+                            i.key_pressed(egui::Key::D),
+                            i.key_pressed(egui::Key::I),
+                        )
+                    });
+                    if ka || kd || ki {
+                        if let Some(model) = self.doc.models.get(self.selection_model) {
+                            if kd {
+                                self.selection.clear();
+                            } else if ka {
+                                self.selection = model.voxels().map(|v| (v.x, v.y, v.z)).collect();
+                            } else {
+                                let all: std::collections::HashSet<(u8, u8, u8)> =
+                                    model.voxels().map(|v| (v.x, v.y, v.z)).collect();
+                                self.selection = all.difference(&self.selection).copied().collect();
+                            }
+                            self.status = format!("selected {} voxel(s)", self.selection.len());
+                        }
+                    }
+                }
+                // Edit keys U full / I fill / Delete+Backspace zero
+                // (reference console commands, reused verbatim).
+                if !ctrl {
+                    let (ku, ki_key, kdel, kback) = ui.ctx().input(|i| {
+                        (
+                            i.key_pressed(egui::Key::U),
+                            i.key_pressed(egui::Key::I),
+                            i.key_pressed(egui::Key::Delete),
+                            i.key_pressed(egui::Key::Backspace),
+                        )
+                    });
+                    if ku {
+                        self.exec_console("full");
+                    } else if ki_key {
+                        self.exec_console("fill");
+                    } else if kdel || kback {
+                        self.exec_console("zero");
+                    }
+                }
+                // Pattern mode keys: -/+ rotate, 0/9 reset-ish,
+                // arrows/Page move the stamp offset, Home resets.
+                if self.brush_mode == BrushMode::Pattern && !ctrl {
+                    let (kminus, kplus, kzero, knine, khome) = ui.ctx().input(|i| {
+                        (
+                            i.key_pressed(egui::Key::Minus),
+                            i.key_pressed(egui::Key::Plus),
+                            i.key_pressed(egui::Key::Num0),
+                            i.key_pressed(egui::Key::Num9),
+                            i.key_pressed(egui::Key::Home),
+                        )
+                    });
+                    if kminus {
+                        self.pattern_rot = (self.pattern_rot + 3) % 4;
+                    } else if kplus || knine {
+                        self.pattern_rot = (self.pattern_rot + 1) % 4;
+                    } else if kzero || khome {
+                        self.pattern_rot = 0;
+                        self.pattern_offset = [0; 3];
+                    }
+                    let (kal, kar, kau, kad, kapu, kapd) = ui.ctx().input(|i| {
+                        (
+                            i.key_pressed(egui::Key::ArrowLeft),
+                            i.key_pressed(egui::Key::ArrowRight),
+                            i.key_pressed(egui::Key::ArrowUp),
+                            i.key_pressed(egui::Key::ArrowDown),
+                            i.key_pressed(egui::Key::PageUp),
+                            i.key_pressed(egui::Key::PageDown),
+                        )
+                    });
+                    if kal {
+                        self.pattern_offset[0] -= 1;
+                    } else if kar {
+                        self.pattern_offset[0] += 1;
+                    } else if kau {
+                        self.pattern_offset[1] += 1;
+                    } else if kad {
+                        self.pattern_offset[1] -= 1;
+                    } else if kapu {
+                        self.pattern_offset[2] += 1;
+                    } else if kapd {
+                        self.pattern_offset[2] -= 1;
+                    }
+                } else if !ctrl && self.brush_mode != BrushMode::Pattern {
+                    // Brush resize [-/+]: Voxel Size 1..64.
+                    let (kminus, kplus) = ui.ctx().input(|i| {
+                        (
+                            i.key_pressed(egui::Key::Minus),
+                            i.key_pressed(egui::Key::Plus),
+                        )
+                    });
+                    if kminus {
+                        self.brush_size = self.brush_size.saturating_sub(1).max(1);
+                    } else if kplus {
+                        self.brush_size = (self.brush_size + 1).min(64);
+                    }
+                }
+                // Display toggles Ctrl+E/G/F/B/W (model view options).
+                if ctrl {
+                    let (ke, kg2, kf2, kb2, kw) = ui.ctx().input(|i| {
+                        (
+                            i.key_pressed(egui::Key::E),
+                            i.key_pressed(egui::Key::G),
+                            i.key_pressed(egui::Key::F),
+                            i.key_pressed(egui::Key::B),
+                            i.key_pressed(egui::Key::W),
+                        )
+                    });
+                    if ke {
+                        self.paint_opts.edges = !self.paint_opts.edges;
+                    } else if kg2 {
+                        self.paint_opts.grid = !self.paint_opts.grid;
+                    } else if kf2 {
+                        self.paint_opts.frame = !self.paint_opts.frame;
+                    } else if kb2 {
+                        self.paint_opts.bg_objects = !self.paint_opts.bg_objects;
+                    } else if kw {
+                        self.paint_opts.shadow = !self.paint_opts.shadow;
+                    }
+                }
+            }
+            let (k5, k6, k7, k8, ctrl_now) = ui.ctx().input(|i| {
                 (
-                    i.key_pressed(b_vox),
-                    i.key_pressed(b_face),
-                    i.key_pressed(b_box),
-                    i.key_pressed(b_geo),
-                    i.key_pressed(b_select),
+                    i.key_pressed(egui::Key::Num5),
+                    i.key_pressed(egui::Key::Num6),
                     i.key_pressed(egui::Key::Num7),
                     i.key_pressed(egui::Key::Num8),
+                    i.modifiers.ctrl,
                 )
             });
-            if kv {
-                self.brush_mode = BrushMode::Vox;
-            } else if kf {
-                self.brush_mode = BrushMode::Face;
-            } else if kb {
-                self.brush_mode = BrushMode::Box;
-            } else if kl {
-                self.brush_mode = BrushMode::GeoLine;
-            } else if kn {
-                self.brush_mode = BrushMode::Select;
-            }
-            let (k5, ctrl5) = ui
-                .ctx()
-                .input(|i| (i.key_pressed(egui::Key::Num5), i.modifiers.ctrl));
-            if k5 && ctrl5 {
+            if k5 && ctrl_now {
                 self.camera.azimuth_deg = -90.0;
                 self.camera.elevation_deg = 0.0;
                 self.status = "cam face (front)".into();
@@ -322,6 +619,13 @@ impl eframe::App for VoxIceApp {
                 self.camera.zoom = 1.0;
                 self.status = "cam focus".into();
             }
+            if k6 {
+                if ctrl_now {
+                    self.snap_window(ui.ctx());
+                } else {
+                    self.snap_scene_png();
+                }
+            }
             if k7 {
                 self.cam_slots[self.cam_slot] = Some(self.camera);
                 self.status = format!("camera saved to slot {}", self.cam_slot);
@@ -329,6 +633,175 @@ impl eframe::App for VoxIceApp {
                 if let Some(cam) = self.cam_slots[self.cam_slot] {
                     self.camera = cam;
                     self.status = format!("camera loaded from slot {}", self.cam_slot);
+                }
+            }
+            // NUMPAD0-9 `set cam_slot N`: egui merges numpad and
+            // number-row digits, so 1/2 (index), 5 (focus), 6 (snap)
+            // and 7/8 (save/load) keep their bindings; the remaining
+            // digits (0/3/4/9) select the slot here, the rest via the
+            // camera panel selector.
+            if !ctrl_now {
+                let slot_key = ui.ctx().input(|i| {
+                    [
+                        (egui::Key::Num0, 0usize),
+                        (egui::Key::Num3, 3),
+                        (egui::Key::Num4, 4),
+                        (egui::Key::Num9, 9),
+                    ]
+                    .iter()
+                    .find_map(|(k, n)| i.key_pressed(*k).then_some(*n))
+                });
+                if let Some(n) = slot_key {
+                    self.cam_slot = n;
+                    self.status = format!("cam slot {n}");
+                }
+            }
+            // World-editor keys (hotkey.txt world-editor context).
+            if self.mode == Mode::Model && self.world_mode {
+                let (kg_plain, khide, knew, kdel2, kback2, kgroup, ktab) = ui.ctx().input(|i| {
+                    (
+                        i.key_pressed(egui::Key::G),
+                        i.key_pressed(egui::Key::H),
+                        i.key_pressed(egui::Key::N),
+                        i.key_pressed(egui::Key::Delete),
+                        i.key_pressed(egui::Key::Backspace),
+                        i.key_pressed(egui::Key::R),
+                        i.key_pressed(egui::Key::Tab),
+                    )
+                });
+                if ctrl && khide {
+                    self.world_hide_toggle();
+                }
+                if ctrl && knew {
+                    self.new_object();
+                }
+                if !ctrl && (kdel2 || kback2) {
+                    self.world_delete_selected();
+                }
+                if ctrl && kgroup {
+                    if shift_now {
+                        self.world_ungroup_selected();
+                    } else {
+                        self.world_group_selected();
+                    }
+                }
+                if kg_plain && !ctrl {
+                    self.world_ground_selected();
+                }
+                if ktab {
+                    if shift_now {
+                        self.olevel_leave();
+                    } else {
+                        self.olevel_enter();
+                    }
+                }
+                if ctrl {
+                    let (kda, kdi, kdt) = ui.ctx().input(|i| {
+                        (
+                            i.key_pressed(egui::Key::A),
+                            i.key_pressed(egui::Key::I),
+                            i.key_pressed(egui::Key::T),
+                        )
+                    });
+                    if kda {
+                        self.osel_all(if shift_now { 1 } else { 0 });
+                    } else if kdi {
+                        self.osel_inv(if shift_now { 1 } else { 0 });
+                    } else if kdt {
+                        self.world_ref2obj(if shift_now { 1 } else { 0 });
+                    }
+                    if ui.ctx().input(|i| i.key_pressed(egui::Key::D)) {
+                        self.osel_none();
+                    }
+                    // Display: Ctrl+E edges, Ctrl+G grid,
+                    // Ctrl+B bg-objects, Ctrl+M wireframe.
+                    let (ke3, kg3, kb3, km3) = ui.ctx().input(|i| {
+                        (
+                            i.key_pressed(egui::Key::E),
+                            i.key_pressed(egui::Key::G),
+                            i.key_pressed(egui::Key::B),
+                            i.key_pressed(egui::Key::M),
+                        )
+                    });
+                    if ke3 {
+                        self.paint_opts.edges = !self.paint_opts.edges;
+                    } else if kg3 {
+                        self.paint_opts.grid = !self.paint_opts.grid;
+                    } else if kb3 {
+                        self.paint_opts.bg_objects = !self.paint_opts.bg_objects;
+                    } else if km3 {
+                        self.paint_opts.wireframe = !self.paint_opts.wireframe;
+                    }
+                } else {
+                    // Rotate: PLUS = z-1, MINUS = z+1, 9/0 = x -/+.
+                    let (kplus2, kminus2, k9, k0) = ui.ctx().input(|i| {
+                        (
+                            i.key_pressed(egui::Key::Plus),
+                            i.key_pressed(egui::Key::Minus),
+                            i.key_pressed(egui::Key::Num9),
+                            i.key_pressed(egui::Key::Num0),
+                        )
+                    });
+                    if let Some(id) = self.selected_node {
+                        if kplus2 {
+                            self.apply_scene_op("orot z -1", |g| {
+                                vox_core::world::rotate_transform(g, id, 2, -1)
+                            });
+                        } else if kminus2 {
+                            self.apply_scene_op("orot z +1", |g| {
+                                vox_core::world::rotate_transform(g, id, 2, 1)
+                            });
+                        } else if k9 {
+                            self.apply_scene_op("orot x -1", |g| {
+                                vox_core::world::rotate_transform(g, id, 0, -1)
+                            });
+                        } else if k0 {
+                            self.apply_scene_op("orot x +1", |g| {
+                                vox_core::world::rotate_transform(g, id, 0, 1)
+                            });
+                        }
+                    }
+                    // World brush modes M/N/P.
+                    let (km2, kn2, kp2) = ui.ctx().input(|i| {
+                        (
+                            i.key_pressed(egui::Key::M),
+                            i.key_pressed(egui::Key::N),
+                            i.key_pressed(egui::Key::P),
+                        )
+                    });
+                    if km2 {
+                        self.world_brush = WorldBrush::Marquee;
+                        self.status = "world brush: marquee select".into();
+                    } else if kn2 {
+                        self.world_brush = WorldBrush::Wrap;
+                        self.status = "world brush: wrap".into();
+                    } else if kp2 {
+                        self.world_brush = WorldBrush::Pattern;
+                        self.status = "world brush: pattern".into();
+                    }
+                }
+            }
+            // Renderer-context display keys: Ctrl+E edges, Ctrl+G
+            // grids, Ctrl+U ground, Ctrl+W shadow, Ctrl+B bg color.
+            // (Ground and grids share one PT flag today; see pt.rs.)
+            if self.mode == Mode::Render && ctrl {
+                let (ke4, kg4, ku4, kw4, kb4) = ui.ctx().input(|i| {
+                    (
+                        i.key_pressed(egui::Key::E),
+                        i.key_pressed(egui::Key::G),
+                        i.key_pressed(egui::Key::U),
+                        i.key_pressed(egui::Key::W),
+                        i.key_pressed(egui::Key::B),
+                    )
+                });
+                if ke4 {
+                    self.pt_edge = !self.pt_edge;
+                } else if kg4 || ku4 {
+                    self.pt_ground = !self.pt_ground;
+                } else if kw4 {
+                    self.pt_sun = !self.pt_sun;
+                } else if kb4 {
+                    self.pt_transparent = !self.pt_transparent;
                 }
             }
             // World editor: arrows / PageUp / PageDown nudge the
@@ -389,7 +862,11 @@ impl eframe::App for VoxIceApp {
                 ui.add(egui::TextEdit::singleline(&mut self.path_text).desired_width(320.0));
                 if self.icon_button(ui, 0, &self.tr("Open")).clicked() {
                     let p = PathBuf::from(&self.path_text);
-                    self.load_from(&p);
+                    if p.is_file() {
+                        self.load_from(&p);
+                    } else {
+                        self.open_dialog();
+                    }
                 }
                 if self.icon_button(ui, 1, &self.tr("Save")).clicked() {
                     let p = self
@@ -399,31 +876,10 @@ impl eframe::App for VoxIceApp {
                     self.save_to_path(&p);
                 }
                 if self.icon_button(ui, 2, &self.tr("New")).clicked() {
-                    let _ = std::fs::remove_file("autosave.vox");
-                    *self = Self::default();
-                    self.status = "new document".into();
+                    self.new_project();
                 }
                 if ui.button("Duplicate").clicked() {
-                    let src = self
-                        .current_path
-                        .clone()
-                        .unwrap_or_else(|| PathBuf::from(&self.path_text));
-                    let stem = src
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "project".into());
-                    let ext = src
-                        .extension()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "vox".into());
-                    let copy = src.with_file_name(format!("{stem}-copy.{ext}"));
-                    match self.doc_bytes_for(&copy) {
-                        Some(bytes) => match std::fs::write(&copy, &bytes) {
-                            Ok(()) => self.status = format!("duplicated -> {}", copy.display()),
-                            Err(e) => self.status = format!("duplicate failed: {e}"),
-                        },
-                        None => self.status = "duplicate: set a .vox/.ice path first".into(),
-                    }
+                    self.duplicate_project();
                 }
                 if ui.button("Delete File").clicked() {
                     match &self.current_path {
@@ -433,8 +889,9 @@ impl eframe::App for VoxIceApp {
                             let dest = trash.join(p.file_name().unwrap_or_default());
                             match std::fs::rename(p, &dest) {
                                 Ok(()) => {
-                                    self.status = format!("moved {} to trash", p.display());
-                                    self.current_path = None;
+                                    let msg = format!("moved {} to trash", p.display());
+                                    self.new_project();
+                                    self.status = msg;
                                 }
                                 Err(e) => self.status = format!("delete failed: {e}"),
                             }
@@ -477,6 +934,16 @@ impl eframe::App for VoxIceApp {
                                 "console [F1] — type help, Enter to run, arrows for history",
                             ),
                     );
+                    // Reference console line limit: 512 characters.
+                    if self.console_text.chars().count() > 512 {
+                        let cut = self
+                            .console_text
+                            .char_indices()
+                            .nth(512)
+                            .map(|(i, _)| i)
+                            .unwrap_or(self.console_text.len());
+                        self.console_text.truncate(cut);
+                    }
                     if self.console_focus_next {
                         resp.request_focus();
                         self.console_focus_next = false;
@@ -534,4 +1001,42 @@ impl eframe::App for VoxIceApp {
 
         self.central_panel(ui, anim_count, editing_text);
     }
+}
+
+/// Renderer `pt_b_edge` display: darken pixels on strong luminance
+/// gradients (Sobel magnitude), approximating the reference edge
+/// overlay pass in the CPU preview/snap path.
+fn edge_darken(frame: &mut vox_render::Frame) {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    if w < 3 || h < 3 {
+        return;
+    }
+    let lum = |x: usize, y: usize| -> f32 {
+        let o = (y * w + x) * 4;
+        (frame.rgba[o] as f32 * 0.299
+            + frame.rgba[o + 1] as f32 * 0.587
+            + frame.rgba[o + 2] as f32 * 0.114)
+            / 255.0
+    };
+    let mut src = frame.rgba.clone();
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let gx = lum(x + 1, y - 1) + 2.0 * lum(x + 1, y) + lum(x + 1, y + 1)
+                - lum(x - 1, y - 1)
+                - 2.0 * lum(x - 1, y)
+                - lum(x - 1, y + 1);
+            let gy = lum(x - 1, y + 1) + 2.0 * lum(x, y + 1) + lum(x + 1, y + 1)
+                - lum(x - 1, y - 1)
+                - 2.0 * lum(x, y - 1)
+                - lum(x + 1, y - 1);
+            let mag = (gx * gx + gy * gy).sqrt();
+            if mag > 0.08 {
+                let o = (y * w + x) * 4;
+                for c in &mut src[o..o + 3] {
+                    *c = (*c as f32 * (1.0 - mag.min(1.0) * 0.85)).clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+    frame.rgba = src;
 }

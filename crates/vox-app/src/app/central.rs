@@ -31,6 +31,47 @@ impl VoxIceApp {
                         self.camera.elevation_deg =
                             (self.camera.elevation_deg + d.y * 0.3).clamp(-85.0, 85.0);
                     }
+                    // Camera-control drag keys (hotkey.txt):
+                    // SPACE span/pan, Z zoom, X focus (dolly),
+                    // K rotate - all with the left mouse button.
+                    {
+                        let (k_space, k_z, k_x, k_k) = ui.ctx().input(|i| {
+                            (
+                                i.key_down(egui::Key::Space),
+                                i.key_down(egui::Key::Z),
+                                i.key_down(egui::Key::X),
+                                i.key_down(egui::Key::K),
+                            )
+                        });
+                        if (k_space || k_z || k_x || k_k)
+                            && response.dragged_by(PointerButton::Primary)
+                        {
+                            let d = response.drag_delta();
+                            if k_k {
+                                self.camera.azimuth_deg -= d.x * 0.3;
+                                self.camera.elevation_deg =
+                                    (self.camera.elevation_deg + d.y * 0.3).clamp(-85.0, 85.0);
+                            } else if k_z {
+                                self.camera.zoom =
+                                    (self.camera.zoom * (1.0 - d.y * 0.01)).clamp(0.15, 8.0);
+                            } else if let Some(model) = self.doc.models.first() {
+                                let b = crate::camera::basis(&self.camera, model, rect);
+                                let (vec, sign) = if k_x {
+                                    (b.forward, -d.y * 0.05)
+                                } else {
+                                    (b.right, -d.x * 0.02)
+                                };
+                                for (off, v) in self.camera.target_offset.iter_mut().zip(vec) {
+                                    *off += v * sign;
+                                }
+                                if k_space {
+                                    for (off, v) in self.camera.target_offset.iter_mut().zip(b.up) {
+                                        *off += v * d.y * 0.02;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     // Wheel zoom.
                     let scroll = ui.ctx().input(|i| i.smooth_scroll_delta.y);
                     if scroll != 0.0 && response.hovered() {
@@ -123,16 +164,68 @@ impl VoxIceApp {
                     } else if self.brush_mode == BrushMode::Marquee {
                         if response.drag_started_by(PointerButton::Primary) {
                             self.marquee_start = response.interact_pointer_pos();
+                            if self.marquee_mode == MarqueeMode::Brush {
+                                // Stroke select starts with a fresh set
+                                // unless SHIFT adds to it.
+                                let shift0 = ui.ctx().input(|i| i.modifiers.shift);
+                                if !shift0 {
+                                    self.selection.clear();
+                                }
+                            }
+                        }
+                        if self.marquee_mode == MarqueeMode::Brush
+                            && response.dragged_by(PointerButton::Primary)
+                        {
+                            if let Some(pos) = response.interact_pointer_pos() {
+                                let (sh, al) = ui.ctx().input(|i| {
+                                    (i.modifiers.shift, i.modifiers.alt)
+                                });
+                                if let Some(pick) = self.pick_at(rect, pos) {
+                                    let key = (
+                                        pick.hit.cell[0] as u8,
+                                        pick.hit.cell[1] as u8,
+                                        pick.hit.cell[2] as u8,
+                                    );
+                                    self.selection_model = pick.midx;
+                                    if sh && al {
+                                        self.selection.remove(&key);
+                                    } else {
+                                        self.selection.insert(key);
+                                    }
+                                }
+                            }
                         }
                         if response.drag_stopped_by(PointerButton::Primary) {
                             if let (Some(start), Some(end)) =
                                 (self.marquee_start.take(), response.interact_pointer_pos())
                             {
-                                self.finish_marquee(rect, start, end);
+                                let (sh2, al2) = ui.ctx().input(|i| {
+                                    (i.modifiers.shift, i.modifiers.alt)
+                                });
+                                self.finish_marquee(rect, start, end, sh2, al2);
                             }
                         }
-                    } else if response.clicked_by(PointerButton::Primary)
-                        || response.dragged_by(PointerButton::Primary)
+                    } else if response.dragged_by(PointerButton::Primary)
+                        && ui.ctx().input(|i| i.modifiers.ctrl && i.modifiers.alt)
+                    {
+                        // CTRL+ALT+Drag resizes the brush (Voxel Size
+                        // 1..64, reference hint on Vox mode).
+                        let dx = response.drag_delta().x;
+                        if dx > 2.0 {
+                            self.brush_size = (self.brush_size + 1).min(64);
+                        } else if dx < -2.0 {
+                            self.brush_size = self.brush_size.saturating_sub(1).max(1);
+                        }
+                        self.status = format!("brush size {}", self.brush_size);
+                    } else if (response.clicked_by(PointerButton::Primary)
+                        || response.dragged_by(PointerButton::Primary))
+                        && !ui.ctx().input(|i| {
+                            i.key_down(egui::Key::Space)
+                                || i.key_down(egui::Key::Z)
+                                || i.key_down(egui::Key::X)
+                                || i.key_down(egui::Key::K)
+                                || (i.modifiers.ctrl && i.modifiers.alt)
+                        })
                     {
                         if let Some(pos) = response.interact_pointer_pos() {
                             let (alt, shift) = ui.ctx().input(|i| (i.modifiers.alt, i.modifiers.shift));

@@ -159,6 +159,122 @@ pub fn disc_edits(
 /// `same_color`, only voxels sharing the seed's index are included;
 /// otherwise any occupied voxel connected to the seed (Geo region).
 /// Returns occupied coordinates in deterministic BFS order.
+/// Region-select flood with reference options (`b_region`): colour
+/// connectivity vs geometry connectivity (any occupied), and
+/// 6-neighbour vs 26-neighbour search. The reference 4/8 choice is a
+/// 2D-projected neighbourhood; in 3D we map it to 6/26 neighbours.
+pub fn flood_region_ex(
+    model: &crate::Model,
+    seed: [u32; 3],
+    same_color: bool,
+    geo: bool,
+    neigh8: bool,
+) -> Vec<(u8, u8, u8)> {
+    use std::collections::{HashSet, VecDeque};
+    let Ok(seed_idx) = model.get(seed[0], seed[1], seed[2]) else {
+        return Vec::new();
+    };
+    if seed_idx == 0 {
+        return Vec::new();
+    }
+    let size = model.size();
+    let mut visited: HashSet<(u8, u8, u8)> = HashSet::new();
+    let mut queue: VecDeque<(u8, u8, u8)> = VecDeque::new();
+    let start = (seed[0] as u8, seed[1] as u8, seed[2] as u8);
+    visited.insert(start);
+    queue.push_back(start);
+    let mut out = Vec::new();
+    let mut offsets: Vec<(i32, i32, i32)> = vec![
+        (1, 0, 0),
+        (-1, 0, 0),
+        (0, 1, 0),
+        (0, -1, 0),
+        (0, 0, 1),
+        (0, 0, -1),
+    ];
+    if neigh8 {
+        for dx in -1i32..=1 {
+            for dy in -1i32..=1 {
+                for dz in -1i32..=1 {
+                    if (dx, dy, dz) != (0, 0, 0) && !(dx.abs() + dy.abs() + dz.abs() == 1) {
+                        offsets.push((dx, dy, dz));
+                    }
+                }
+            }
+        }
+    }
+    while let Some((x, y, z)) = queue.pop_front() {
+        out.push((x, y, z));
+        for (dx, dy, dz) in &offsets {
+            let (nx, ny, nz) = (x as i32 + dx, y as i32 + dy, z as i32 + dz);
+            if nx < 0
+                || ny < 0
+                || nz < 0
+                || nx as u32 >= size[0]
+                || ny as u32 >= size[1]
+                || nz as u32 >= size[2]
+            {
+                continue;
+            }
+            let key = (nx as u8, ny as u8, nz as u8);
+            if visited.contains(&key) {
+                continue;
+            }
+            let Ok(v) = model.get(nx as u32, ny as u32, nz as u32) else {
+                continue;
+            };
+            if v == 0 || (!geo && same_color && v != seed_idx) {
+                continue;
+            }
+            visited.insert(key);
+            queue.push_back(key);
+        }
+    }
+    out
+}
+
+/// Square outline between two corners (geo sub-mode): perimeter of
+/// the rectangle spanned by `a`-`b` in the plane perpendicular to
+/// the segment's dominant axis, at `a`'s coordinate on that axis.
+pub fn square_outline_edits(a: [u32; 3], b: [u32; 3], index: u8, size: [u32; 3]) -> Vec<VoxelEdit> {
+    let d = [
+        b[0] as i32 - a[0] as i32,
+        b[1] as i32 - a[1] as i32,
+        b[2] as i32 - a[2] as i32,
+    ];
+    let axis = (0..3).max_by_key(|&i| d[i].abs()).unwrap_or(2);
+    let (u, v) = match axis {
+        0 => (1, 2),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    let (umin, umax) = (a[u].min(b[u]), a[u].max(b[u]));
+    let (vmin, vmax) = (a[v].min(b[v]), a[v].max(b[v]));
+    let mut out = Vec::new();
+    let mut push = |p: [u32; 3]| {
+        if p.iter().zip(size).all(|(c, s)| *c < s) {
+            out.push(VoxelEdit {
+                x: p[0] as u8,
+                y: p[1] as u8,
+                z: p[2] as u8,
+                index,
+            });
+        }
+    };
+    for uu in umin..=umax {
+        for vv in vmin..=vmax {
+            if uu == umin || uu == umax || vv == vmin || vv == vmax {
+                let mut p = a;
+                p[axis] = a[axis];
+                p[u] = uu;
+                p[v] = vv;
+                push(p);
+            }
+        }
+    }
+    out
+}
+
 pub fn flood_region(model: &crate::Model, seed: [u32; 3], same_color: bool) -> Vec<(u8, u8, u8)> {
     use std::collections::{HashSet, VecDeque};
     let Ok(seed_idx) = model.get(seed[0], seed[1], seed[2]) else {

@@ -68,11 +68,39 @@ pub struct XsParams {
     pub iterations: u32,
     pub frame: f32,
     pub num_frames: f32,
-    /// Mirror flags per axis, exposed as `i_mirror`/`i_axis` vec3 uniforms
-    /// (1.0 = mirrored on that axis) if the shader mirrors coordinates.
+    /// Mirror flags per axis (`b_mirror_x/y/z` settings), exposed as
+    /// the `i_mirror` vec3 uniform (1.0 = mirrored on that axis).
+    /// Independent of `axis` (REA `docs/reverse/09-rea-xs-globals.md`).
     pub mirror: [bool; 3],
+    /// Axis flags per axis (`b_axis_x/y/z` settings), exposed as the
+    /// `i_axis` vec3 uniform, independent of `mirror`.
+    pub axis: [bool; 3],
+    /// `i_rand` vec4 for this evaluation (B path: advance an
+    /// [`XS_RAND_SEED`] xorshift128 state once per apply via
+    /// [`xs_rand_step`]; A/single-pass path: `[0.0; 4]`).
+    pub rand: [f32; 4],
     /// Interpreter steps allowed per voxel evaluation.
     pub step_budget_per_voxel: u64,
+}
+
+/// Constructor seed of the reference `MV_CMD_VoxelShader` RNG state
+/// (REA `09-rea-xs-globals.md` §5, ctor `0x1400bbf20`).
+pub const XS_RAND_SEED: [u32; 4] = [17, 59, 103, 157];
+
+/// One xorshift128-style step of the reference XS RNG
+/// (`FUN_140002410`): advances `state` in place and returns the
+/// `i_rand` vec4 in `[0, 1)` with components in reversed order
+/// (`f(n3), f(n2), f(n1), f(n0)`, `f(x) = (x & 0x7FFFFF) * 2^-23`).
+pub fn xs_rand_step(state: &mut [u32; 4]) -> [f32; 4] {
+    let t = |x: u32| x ^ (x << 11);
+    let (t0, t1, t2, t3) = (t(state[0]), t(state[1]), t(state[2]), t(state[3]));
+    let n0 = ((state[3] >> 11) ^ t0) >> 8 ^ state[3] ^ t0;
+    let n1 = ((n0 >> 11) ^ t1) >> 8 ^ n0 ^ t1;
+    let n2 = ((n1 >> 11) ^ t2) >> 8 ^ n1 ^ t2;
+    let n3 = ((n2 >> 11) ^ t3) >> 8 ^ n2 ^ t3;
+    *state = [n0, n1, n2, n3];
+    let f = |x: u32| ((x & 0x7f_ffff) as f64 * (1.0 / 8_388_608.0)) as f32;
+    [f(n3), f(n2), f(n1), f(n0)]
 }
 
 impl Default for XsParams {
@@ -86,6 +114,8 @@ impl Default for XsParams {
             frame: 0.0,
             num_frames: 1.0,
             mirror: [false; 3],
+            axis: [false; 3],
+            rand: [0.0; 4],
             step_budget_per_voxel: 100_000,
         }
     }
@@ -184,7 +214,17 @@ pub fn apply_xs(
             if params.mirror[2] { 1.0 } else { 0.0 },
         ]);
         globals.insert("i_mirror".into(), mirror_v);
-        globals.insert("i_axis".into(), mirror_v);
+        // i_axis is an independent setting (b_axis_x/y/z), NOT the
+        // mirror flags (REA 09 §3) - uploaded verbatim as 0.0/1.0.
+        let axis_v = value::Value::Vec3([
+            if params.axis[0] { 1.0 } else { 0.0 },
+            if params.axis[1] { 1.0 } else { 0.0 },
+            if params.axis[2] { 1.0 } else { 0.0 },
+        ]);
+        globals.insert("i_axis".into(), axis_v);
+        // i_rand: constant for every iteration/voxel of this apply
+        // (B path advances the RNG once per apply, before the loop).
+        globals.insert("i_rand".into(), value::Value::Vec4(params.rand));
         for meta in &metadata {
             let v = params.args.get(&meta.var).copied().unwrap_or(meta.default);
             globals.insert(meta.var.clone(), value::Value::Float(v));
@@ -243,6 +283,24 @@ mod tests {
         assert_eq!(m[0].var, "m_radius");
         assert_eq!(m[0].default, 5.0);
         assert_eq!(m[0].range, (0.0, 64.0));
+    }
+
+    #[test]
+    fn xs_rand_step_matches_reference_sequence() {
+        // REA 09 §5: seed {17,59,103,157}; first two stepped vec4s
+        // (Python-verified against the binary recurrence).
+        let mut state = XS_RAND_SEED;
+        let first = xs_rand_step(&mut state);
+        let expect1 = [0.0509888f32, 0.0188818, 0.0103120, 0.0041509];
+        for (got, want) in first.iter().zip(expect1) {
+            assert!((got - want).abs() < 1e-6, "first: {got} vs {want}");
+        }
+        assert_eq!(state, [0x8804, 0x151e7, 0x26ab8, 0x686cd]);
+        let second = xs_rand_step(&mut state);
+        let expect2 = [0.0520093f32, 0.0192162, 0.5510682, 0.5189935];
+        for (got, want) in second.iter().zip(expect2) {
+            assert!((got - want).abs() < 1e-6, "second: {got} vs {want}");
+        }
     }
 
     #[test]
