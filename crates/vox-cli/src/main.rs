@@ -28,9 +28,10 @@ enum Cmd {
     ExportObj {
         input: PathBuf,
         prefix: PathBuf,
-        /// Merge coplanar adjacent faces (reference io merge option)
+        /// Disable coplanar face merging (default on: reference
+        /// io_obj `merge = 1`, REA §5)
         #[arg(long)]
-        merge_faces: bool,
+        no_merge_faces: bool,
         /// Y-up (XZ-Y) axis mapping (default on in library opts)
         #[arg(long)]
         z_up: bool,
@@ -39,8 +40,9 @@ enum Cmd {
     ExportPly {
         input: PathBuf,
         output: PathBuf,
+        /// Disable coplanar face merging (default on, see ExportObj)
         #[arg(long)]
-        merge_faces: bool,
+        no_merge_faces: bool,
     },
     /// Export the document palette as a 256x1 PNG.
     ExportPalette { input: PathBuf, output: PathBuf },
@@ -256,7 +258,7 @@ fn main() -> Result<()> {
         Cmd::ExportObj {
             input,
             prefix,
-            merge_faces,
+            no_merge_faces,
             z_up,
         } => {
             let (ice, _) = load(&input)?;
@@ -268,7 +270,7 @@ fn main() -> Result<()> {
                 &ice.document,
                 &name,
                 &vox_formats::mesh::MeshOptions {
-                    merge_faces,
+                    merge_faces: !no_merge_faces,
                     y_up: !z_up,
                     ..Default::default()
                 },
@@ -283,13 +285,13 @@ fn main() -> Result<()> {
         Cmd::ExportPly {
             input,
             output,
-            merge_faces,
+            no_merge_faces,
         } => {
             let (ice, _) = load(&input)?;
             let ply = vox_formats::mesh::export_ply(
                 &ice.document,
                 &vox_formats::mesh::MeshOptions {
-                    merge_faces,
+                    merge_faces: !no_merge_faces,
                     ..Default::default()
                 },
             );

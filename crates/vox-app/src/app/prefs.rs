@@ -32,7 +32,8 @@ impl Default for Prefs {
             export_dir: "export".into(),
             ui_scale: 1.0,
             dict_path: "config/dict.txt".into(),
-            merge_faces: false,
+            // Reference ctor + shipped io_obj config: merge = 1 (§5).
+            merge_faces: true,
             ambient: 0.35,
             render_buffer: 2048,
         }

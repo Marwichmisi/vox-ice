@@ -28,6 +28,9 @@ pub struct MeshOptions {
     pub local_space: bool,
     /// true = greedily merge coplanar adjacent faces of equal palette
     /// index into rectangles (reference `io_obj` merge option).
+    /// REA (`docs/reverse/08-rea-iso2d.md` §5): constructor default
+    /// `merge = 1` and shipped `io_obj` config `merge = 1`, hence
+    /// the library default is `true`.
     pub merge_faces: bool,
 }
 
@@ -38,7 +41,7 @@ impl Default for MeshOptions {
             y_up: true,
             cw: false,
             local_space: false,
-            merge_faces: false,
+            merge_faces: true,
         }
     }
 }
@@ -488,7 +491,14 @@ mod tests {
         doc.models[0] = Model::new([2, 1, 1]).unwrap();
         doc.models[0].set(0, 0, 0, 3).unwrap();
         doc.models[0].set(1, 0, 0, 3).unwrap();
-        let (obj, _) = export_obj(&doc, "pair", &MeshOptions::default());
+        let (obj, _) = export_obj(
+            &doc,
+            "pair",
+            &MeshOptions {
+                merge_faces: false,
+                ..Default::default()
+            },
+        );
         assert_eq!(obj.lines().filter(|l| l.starts_with("f ")).count(), 10);
     }
 

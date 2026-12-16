@@ -362,21 +362,8 @@ pub fn reorder_object(graph: &mut SceneGraph, transform_id: i32, to_front: bool)
     true
 }
 
-/// Align a transform so its rotated bounding box rests on z=0
-/// (Min) or is centred on x/z=0 (Center) in the target axes.
-/// `model_size` is the local size of the bound model.
-pub fn align_transform(
-    graph: &mut SceneGraph,
-    id: i32,
-    mode: AlignMode,
-    model_size: [u32; 3],
-) -> bool {
-    let Some(Node::Transform { frames, .. }) = graph.nodes.iter_mut().find(|n| n.id() == id) else {
-        return false;
-    };
-    let Some(f) = frames.first_mut() else {
-        return false;
-    };
+/// Rotated bounding box (lo, hi) of a frame's model corners.
+fn rotated_bbox(rotation: &Rotation, model_size: [u32; 3]) -> ([i32; 3], [i32; 3]) {
     let mut lo = [i32::MAX; 3];
     let mut hi = [i32::MIN; 3];
     for mask in 0..8u32 {
@@ -398,21 +385,74 @@ pub fn align_transform(
             },
         ];
         let p = [
-            f.rotation[0][0] * corner[0]
-                + f.rotation[0][1] * corner[1]
-                + f.rotation[0][2] * corner[2],
-            f.rotation[1][0] * corner[0]
-                + f.rotation[1][1] * corner[1]
-                + f.rotation[1][2] * corner[2],
-            f.rotation[2][0] * corner[0]
-                + f.rotation[2][1] * corner[1]
-                + f.rotation[2][2] * corner[2],
+            rotation[0][0] * corner[0] + rotation[0][1] * corner[1] + rotation[0][2] * corner[2],
+            rotation[1][0] * corner[0] + rotation[1][1] * corner[1] + rotation[1][2] * corner[2],
+            rotation[2][0] * corner[0] + rotation[2][1] * corner[1] + rotation[2][2] * corner[2],
         ];
         for a in 0..3 {
             lo[a] = lo[a].min(p[a]);
             hi[a] = hi[a].max(p[a]);
         }
     }
+    (lo, hi)
+}
+
+/// Align kind for one axis (reference align min/center/max buttons).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignKind {
+    Min,
+    Center,
+    Max,
+}
+
+/// Align a transform along one axis so its rotated bounding box is
+/// flush-min, centred, or flush-max at the axis origin (world 0).
+pub fn align_transform_axis(
+    graph: &mut SceneGraph,
+    id: i32,
+    axis: usize,
+    kind: AlignKind,
+    model_size: [u32; 3],
+) -> bool {
+    let Some(Node::Transform { frames, .. }) = graph.nodes.iter_mut().find(|n| n.id() == id) else {
+        return false;
+    };
+    let Some(f) = frames.first_mut() else {
+        return false;
+    };
+    let (lo, hi) = rotated_bbox(&f.rotation, model_size);
+    f.translation[axis] = match kind {
+        AlignKind::Min => -lo[axis],
+        AlignKind::Center => -(lo[axis] + hi[axis]) / 2,
+        AlignKind::Max => -hi[axis],
+    };
+    set_attr(
+        &mut f.attrs,
+        "_t",
+        &format!(
+            "{} {} {}",
+            f.translation[0], f.translation[1], f.translation[2]
+        ),
+    );
+    true
+}
+
+/// Align a transform so its rotated bounding box rests on z=0
+/// (Min) or is centred on x/z=0 (Center) in the target axes.
+/// `model_size` is the local size of the bound model.
+pub fn align_transform(
+    graph: &mut SceneGraph,
+    id: i32,
+    mode: AlignMode,
+    model_size: [u32; 3],
+) -> bool {
+    let Some(Node::Transform { frames, .. }) = graph.nodes.iter_mut().find(|n| n.id() == id) else {
+        return false;
+    };
+    let Some(f) = frames.first_mut() else {
+        return false;
+    };
+    let (lo, hi) = rotated_bbox(&f.rotation, model_size);
     match mode {
         AlignMode::Ground => {
             f.translation[2] = -lo[2];
@@ -430,6 +470,64 @@ pub fn align_transform(
             f.translation[0], f.translation[1], f.translation[2]
         ),
     );
+    true
+}
+
+/// Step a transform one slot forward/backward among its siblings
+/// (parent group's children list; node-vector order at the root).
+pub fn step_object(graph: &mut SceneGraph, transform_id: i32, forward: bool) -> bool {
+    for n in graph.nodes.iter_mut() {
+        if let Node::Group { children, .. } = n {
+            if let Some(pos) = children.iter().position(|&c| c == transform_id) {
+                let other = if forward {
+                    pos.checked_sub(1)
+                } else if pos + 1 < children.len() {
+                    Some(pos + 1)
+                } else {
+                    None
+                };
+                if let Some(o) = other {
+                    children.swap(pos, o);
+                    return true;
+                }
+                return false;
+            }
+        }
+    }
+    // Root-level: step the (shape, transform) pair in the node vector.
+    let Some(Node::Transform { child_id, .. }) = graph.node(transform_id).cloned() else {
+        return false;
+    };
+    let mut pair: Vec<Node> = Vec::new();
+    let mut first_idx = usize::MAX;
+    for (i, n) in graph.nodes.iter().enumerate() {
+        if n.id() == transform_id || n.id() == child_id {
+            first_idx = first_idx.min(i);
+        }
+    }
+    if first_idx == usize::MAX {
+        return false;
+    }
+    let mut rest: Vec<Node> = Vec::new();
+    for n in std::mem::take(&mut graph.nodes) {
+        if n.id() == transform_id || n.id() == child_id {
+            pair.push(n);
+        } else {
+            rest.push(n);
+        }
+    }
+    // Original pair order in the vector was (shape, transform) in
+    // samples; `pair` kept encounter order above.
+    let insert_at = if forward {
+        first_idx.saturating_sub(1)
+    } else {
+        (first_idx + 1).min(rest.len())
+    };
+    let insert_at = insert_at.min(rest.len());
+    for (k, n) in pair.into_iter().enumerate() {
+        rest.insert(insert_at + k, n);
+    }
+    graph.nodes = rest;
     true
 }
 
@@ -660,5 +758,78 @@ mod tests {
         // Pair moved to front as [shape, transform] (stored order).
         assert_eq!(g.nodes[0].id(), dup + 1);
         assert_eq!(g.nodes[1].id(), dup);
+    }
+
+    #[test]
+    fn step_and_align_axis() {
+        // Two leaf transforms under one group; stepping swaps siblings.
+        let leaf = |id: i32, child: i32| Node::Transform {
+            id,
+            attrs: vec![],
+            child_id: child,
+            layer_id: 0,
+            frames: vec![Frame::new([0, 0, 0])],
+        };
+        let shape = |id: i32, mid: i32| Node::Shape {
+            id,
+            attrs: vec![],
+            models: vec![(mid, vec![])],
+        };
+        let mut g = SceneGraph {
+            nodes: vec![
+                Node::Group {
+                    id: 1,
+                    attrs: vec![],
+                    children: vec![2, 4],
+                },
+                leaf(2, 3),
+                shape(3, 0),
+                leaf(4, 5),
+                shape(5, 1),
+            ],
+            layers: vec![],
+        };
+        let group_children = |g: &SceneGraph| match g.node(1) {
+            Some(Node::Group { children, .. }) => children.clone(),
+            _ => panic!("node 1 must be the group"),
+        };
+        let before = group_children(&g);
+        assert!(step_object(&mut g, 4, true), "leaf1 steps forward");
+        let after = group_children(&g);
+        assert_eq!(after[0], before[1]);
+        assert_eq!(after[1], before[0]);
+        assert!(step_object(&mut g, 4, false), "and back");
+        assert_eq!(group_children(&g), before);
+        assert!(!step_object(&mut g, 2, true), "already first");
+        // Align axis: model 4^3 at identity rotation, translation set
+        // far away; Min on X -> 0, Max on X -> -3, Center Z -> -1.
+        let mut g2 = pack_animation(1, [100, 100, 100]);
+        assert!(align_transform_axis(
+            &mut g2,
+            2,
+            0,
+            AlignKind::Min,
+            [4, 4, 4]
+        ));
+        assert!(align_transform_axis(
+            &mut g2,
+            2,
+            0,
+            AlignKind::Max,
+            [4, 4, 4]
+        ));
+        if let Some(Node::Transform { frames, .. }) = g2.node(2) {
+            assert_eq!(frames[0].translation[0], -3);
+        }
+        assert!(align_transform_axis(
+            &mut g2,
+            2,
+            2,
+            AlignKind::Center,
+            [4, 4, 4]
+        ));
+        if let Some(Node::Transform { frames, .. }) = g2.node(2) {
+            assert_eq!(frames[0].translation[2], -1);
+        }
     }
 }

@@ -13,7 +13,9 @@
 pub mod act;
 pub mod dict;
 pub mod hdr;
+pub mod iso;
 pub mod mc;
+pub(crate) mod mc_subdiv;
 pub mod mc_tables;
 pub mod mesh;
 pub mod obj_import;
@@ -21,6 +23,7 @@ pub mod palette_png;
 pub mod qb;
 pub mod slab;
 pub mod sprite;
+pub mod sprite2d;
 pub mod textcomp;
 pub mod volumes;
 pub mod vox;

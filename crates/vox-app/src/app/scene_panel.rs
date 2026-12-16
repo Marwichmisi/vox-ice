@@ -158,6 +158,38 @@ impl VoxIceApp {
                             });
                         }
                     }
+                    if ui.button("Rotate X").clicked() {
+                        if let Some(id) = self.selected_node {
+                            self.apply_scene_op("Rotate X", |g| {
+                                vox_core::world::rotate_transform(g, id, 0, 1)
+                            });
+                        }
+                    }
+                    if ui.button("Rotate Y").clicked() {
+                        if let Some(id) = self.selected_node {
+                            self.apply_scene_op("Rotate Y", |g| {
+                                vox_core::world::rotate_transform(g, id, 1, 1)
+                            });
+                        }
+                    }
+                    if ui.button("Reset Rotation").clicked() {
+                        if let Some(id) = self.selected_node {
+                            let t = match graph.node(id) {
+                                Some(vox_core::scene::Node::Transform { frames, .. }) => {
+                                    frames.first().map(|f| f.translation).unwrap_or([0; 3])
+                                }
+                                _ => [0; 3],
+                            };
+                            self.apply_scene_op("Reset Rotation", |g| {
+                                vox_core::world::set_transform_frame0(
+                                    g,
+                                    id,
+                                    [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                                    t,
+                                )
+                            });
+                        }
+                    }
                 });
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Duplicate").clicked() {
@@ -290,6 +322,27 @@ impl VoxIceApp {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
+                    ui.label("Align axis:");
+                    if let Some(id) = self.selected_node {
+                        let msize = self.selected_model_size(&graph, id);
+                        for (axis, an) in [(0, "X"), (1, "Y"), (2, "Z")] {
+                            for (kind, kn) in [
+                                (vox_core::world::AlignKind::Min, "Min"),
+                                (vox_core::world::AlignKind::Center, "Ctr"),
+                                (vox_core::world::AlignKind::Max, "Max"),
+                            ] {
+                                if ui.button(format!("{an}{kn}")).clicked() {
+                                    self.apply_scene_op("align axis", |g| {
+                                        vox_core::world::align_transform_axis(
+                                            g, id, axis, kind, msize,
+                                        )
+                                    });
+                                }
+                            }
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Ref Duplicate").clicked() {
                         if let Some(tid) = self.selected_node {
                             let src_mid = self.selected_model_size(&graph, tid);
@@ -353,6 +406,20 @@ impl VoxIceApp {
                             });
                         }
                     }
+                    if ui.button("Flip Y").clicked() {
+                        if let Some(id) = self.selected_node {
+                            self.apply_scene_op("Flip Y", |g| {
+                                vox_core::world::flip_transform(g, id, 1)
+                            });
+                        }
+                    }
+                    if ui.button("Flip Z").clicked() {
+                        if let Some(id) = self.selected_node {
+                            self.apply_scene_op("Flip Z", |g| {
+                                vox_core::world::flip_transform(g, id, 2)
+                            });
+                        }
+                    }
                     if ui.button("Copy Transform").clicked() {
                         if let Some(id) = self.selected_node {
                             if let Some(vox_core::scene::Node::Transform { frames, .. }) =
@@ -388,6 +455,20 @@ impl VoxIceApp {
                             });
                         }
                     }
+                    if ui.button("Bring Forward").clicked() {
+                        if let Some(id) = self.selected_node {
+                            self.apply_scene_op("Bring Forward", |g| {
+                                vox_core::world::step_object(g, id, true)
+                            });
+                        }
+                    }
+                    if ui.button("Bring Backward").clicked() {
+                        if let Some(id) = self.selected_node {
+                            self.apply_scene_op("Bring Backward", |g| {
+                                vox_core::world::step_object(g, id, false)
+                            });
+                        }
+                    }
                 });
                 // Numeric position of the selected transform.
                 if let Some(id) = self.selected_node {
@@ -398,6 +479,11 @@ impl VoxIceApp {
                             if let Some(f) = frames.first() {
                                 self.pos_buf = f.translation;
                             }
+                            self.node_name_buf = graph
+                                .node(id)
+                                .and_then(|n| n.name())
+                                .unwrap_or("")
+                                .to_string();
                         }
                         self.synced_node = Some(id);
                     }
@@ -405,8 +491,11 @@ impl VoxIceApp {
                         ui.label("Pos:");
                         let mut changed = false;
                         for (axis, name) in [(0, "X"), (1, "Y"), (2, "Z")] {
-                            let resp =
-                                ui.add(egui::DragValue::new(&mut self.pos_buf[axis]).prefix(name));
+                            let resp = ui.add(
+                                egui::DragValue::new(&mut self.pos_buf[axis])
+                                    .prefix(name)
+                                    .range(-5000..=5000),
+                            );
                             if resp.drag_stopped() {
                                 changed = true;
                             }
@@ -415,6 +504,20 @@ impl VoxIceApp {
                             let t = self.pos_buf;
                             self.apply_scene_op("Set position", |g| {
                                 vox_core::world::set_transform_translation(g, id, t)
+                            });
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Name:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.node_name_buf)
+                                .desired_width(110.0)
+                                .hint_text("node name"),
+                        );
+                        if ui.button("Rename").clicked() {
+                            let name = self.node_name_buf.clone();
+                            self.apply_scene_op("rename node", |g| {
+                                vox_core::world::rename_node(g, id, &name)
                             });
                         }
                     });

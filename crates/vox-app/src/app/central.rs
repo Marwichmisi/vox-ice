@@ -151,6 +151,9 @@ impl VoxIceApp {
                         ui.selectable_value(&mut self.render_shape, RenderShape::Sphere, "Sphere");
                         ui.selectable_value(&mut self.render_shape, RenderShape::Cylinder, "Cylinder");
                         ui.add(egui::Slider::new(&mut self.render_size, 64..=1024).text("Size"));
+                        // The `render_buffer` preference caps every
+                        // render/snap size produced from this tab.
+                        self.render_size = self.render_size.min(self.prefs.render_buffer.max(64));
                         if ui.checkbox(&mut self.render_pt, "Path Trace").changed() {
                             self.render_tex = None;
                         }
@@ -181,14 +184,15 @@ impl VoxIceApp {
                         if ui.button("Turntable 12").clicked() {
                             if let Some(m) = self.doc.models.first().cloned() {
                                 let mut last = String::new();
+                                let snap_size = 256u32.min(self.prefs.render_buffer.max(64));
                                 for i in 0..12u32 {
                                     let cam = vox_render::raycast::frame_camera(&m, i as f32 * 30.0, 20.0, 50.0);
                                     let f = vox_render::render_model(
                                         &m,
                                         &self.doc.palette,
                                         &cam,
-                                        256,
-                                        256,
+                                        snap_size,
+                                        snap_size,
                                         &vox_render::raycast::RenderOpts { ambient: self.prefs.ambient, ..Default::default() },
                                     );
                                     let p = std::path::PathBuf::from(format!("{}/turntable_{i:02}.png", self.prefs.export_dir));
@@ -208,9 +212,10 @@ impl VoxIceApp {
                             if anims.is_empty() {
                                 self.status = "anim render: no animation frames".into();
                             } else {
+                                let snap_size = 256u32.min(self.prefs.render_buffer.max(64));
                                 for (fr, mid) in &anims {
                                     if let Some(m) = self.doc.models.get(*mid as usize) {
-                                        let f = self.render_current_frame(m, 256, 0);
+                                        let f = self.render_current_frame(m, snap_size, 0);
                                         let p = std::path::PathBuf::from(format!("{}/anim_{fr:02}.png", self.prefs.export_dir));
                                         if let Some(img) = image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone()) {
                                             let _ = std::fs::create_dir_all(&self.prefs.export_dir);

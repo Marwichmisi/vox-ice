@@ -331,6 +331,42 @@ impl eframe::App for VoxIceApp {
                     self.status = format!("camera loaded from slot {}", self.cam_slot);
                 }
             }
+            // World editor: arrows / PageUp / PageDown nudge the
+            // selected transform by one voxel (reference keys).
+            if self.world_mode {
+                if let Some(id) = self.selected_node {
+                    let (ka_l, ka_r, ka_u, ka_d, kpu, kpd) = ui.ctx().input(|i| {
+                        (
+                            i.key_pressed(egui::Key::ArrowLeft),
+                            i.key_pressed(egui::Key::ArrowRight),
+                            i.key_pressed(egui::Key::ArrowUp),
+                            i.key_pressed(egui::Key::ArrowDown),
+                            i.key_pressed(egui::Key::PageUp),
+                            i.key_pressed(egui::Key::PageDown),
+                        )
+                    });
+                    let delta = if ka_l {
+                        [-1, 0, 0]
+                    } else if ka_r {
+                        [1, 0, 0]
+                    } else if ka_u {
+                        [0, 1, 0]
+                    } else if ka_d {
+                        [0, -1, 0]
+                    } else if kpu {
+                        [0, 0, 1]
+                    } else if kpd {
+                        [0, 0, -1]
+                    } else {
+                        [0, 0, 0]
+                    };
+                    if delta != [0, 0, 0] {
+                        self.apply_scene_op("Nudge object", |g| {
+                            vox_core::world::move_transform(g, id, delta)
+                        });
+                    }
+                }
+            }
         }
 
         egui::Panel::top("top").show(ui, |ui| {
