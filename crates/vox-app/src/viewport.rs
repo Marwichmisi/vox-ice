@@ -337,7 +337,13 @@ pub fn paint_model(ui: &egui::Ui, rect: Rect, model: &Model, palette: &Palette, 
 /// Paint every shape in the document's scene graph at its frame-0
 /// transform. Falls back to the first model when there is no scene.
 /// Animation shapes (multiple `_f` entries) paint their first entry.
-pub fn paint_scene(ui: &egui::Ui, rect: Rect, doc: &vox_core::Document, cam: &OrbitCamera) {
+pub fn paint_scene(
+    ui: &egui::Ui,
+    rect: Rect,
+    doc: &vox_core::Document,
+    cam: &OrbitCamera,
+    frame: Option<i32>,
+) {
     let Some(first) = doc.models.first() else {
         return;
     };
@@ -372,7 +378,16 @@ pub fn paint_scene(ui: &egui::Ui, rect: Rect, doc: &vox_core::Document, cam: &Or
     let mut faces = Vec::new();
     for n in &graph.nodes {
         if let vox_core::scene::Node::Shape { id, models, .. } = n {
-            let Some(&(mid, _)) = models.first() else {
+            // Animation entry for the requested frame, else first entry.
+            let entry = frame
+                .and_then(|f| {
+                    models.iter().find(|(_, attrs)| {
+                        vox_core::scene::dict_get(attrs, "_f").and_then(|s| s.parse::<i32>().ok())
+                            == Some(f)
+                    })
+                })
+                .or_else(|| models.first());
+            let Some(&(mid, _)) = entry else {
                 continue;
             };
             let Some(model) = doc.models.get(mid as usize) else {

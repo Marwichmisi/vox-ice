@@ -34,6 +34,13 @@ pub enum Command {
     /// Replace the typed scene graph (nodes + layers); raw chunks are
     /// rebuilt from it, non-scene chunks preserved.
     ReplaceScene { graph: crate::scene::SceneGraph },
+    /// Replace all DICT properties of material `id` (1..=256).
+    SetMaterial {
+        id: u16,
+        props: Vec<(String, String)>,
+    },
+    /// Set palette note line `index` (0..32).
+    SetNote { index: usize, text: String },
     /// Fill the inclusive axis-aligned box `min..=max` with `index`
     /// (0 = erase the box).
     FillBox {
@@ -70,6 +77,10 @@ pub enum ApplyError {
     ReplaceFromEmpty,
     #[error("duplicate scene node id {0}")]
     DuplicateNodeId(i32),
+    #[error("material id {0} out of range 1..=256")]
+    BadMaterialId(u16),
+    #[error("note index {0} out of range 0..32")]
+    BadNoteIndex(usize),
     #[error(transparent)]
     Model(#[from] ModelError),
 }
@@ -88,6 +99,8 @@ pub struct JournalEntry {
     scene_before: Option<Vec<crate::RawChunk>>,
     /// Model index appended by `AddModel` (undo removes it).
     added_model: Option<usize>,
+    material_before: Option<(usize, crate::Material)>,
+    notes_before: Option<Vec<String>>,
     pub revision_before: u64,
 }
 
@@ -136,6 +149,18 @@ impl Journal {
 }
 
 fn revert(doc: &mut Document, entry: &JournalEntry) {
+    if let Some((slot, old)) = &entry.material_before {
+        if let Some(m) = doc.materials.get_mut(*slot) {
+            *m = old.clone();
+        }
+        doc.revision = entry.revision_before;
+        return;
+    }
+    if let Some(notes) = &entry.notes_before {
+        doc.notes = notes.clone();
+        doc.revision = entry.revision_before;
+        return;
+    }
     if let Some(raw) = &entry.scene_before {
         doc.raw_chunks = raw.clone();
         doc.revision = entry.revision_before;
@@ -183,6 +208,8 @@ pub fn apply(
         model_before: None,
         scene_before: None,
         added_model: None,
+        material_before: None,
+        notes_before: None,
         revision_before: doc.revision,
     };
     match command {
@@ -230,6 +257,19 @@ pub fn apply(
                 }
             }
             entry.scene_before = Some(doc.raw_chunks.clone());
+        }
+        Command::SetMaterial { id, .. } => {
+            if !(1..=256).contains(id) {
+                return Err(ApplyError::BadMaterialId(*id));
+            }
+            let slot = (*id - 1) as usize;
+            entry.material_before = Some((slot, doc.materials[slot].clone()));
+        }
+        Command::SetNote { index, .. } => {
+            if *index >= 32 {
+                return Err(ApplyError::BadNoteIndex(*index));
+            }
+            entry.notes_before = Some(doc.notes.clone());
         }
         Command::SetPalette { index, .. } => {
             let c = doc.palette.get(*index);
@@ -335,6 +375,35 @@ fn apply_inner(doc: &mut Document, command: &Command) -> Result<usize, ApplyErro
             let changed = if rebuilt == doc.raw_chunks { 0 } else { 1 };
             doc.raw_chunks = rebuilt;
             Ok(changed)
+        }
+        Command::SetMaterial { id, props } => {
+            if !(1..=256).contains(id) {
+                return Err(ApplyError::BadMaterialId(*id));
+            }
+            let slot = doc
+                .materials
+                .get_mut((*id - 1) as usize)
+                .ok_or(ApplyError::BadMaterialId(*id))?;
+            if slot.props == *props {
+                Ok(0)
+            } else {
+                slot.props = props.clone();
+                Ok(1)
+            }
+        }
+        Command::SetNote { index, text } => {
+            if *index >= 32 {
+                return Err(ApplyError::BadNoteIndex(*index));
+            }
+            if *index >= doc.notes.len() {
+                doc.notes.resize(*index + 1, String::new());
+            }
+            if doc.notes[*index] == *text {
+                Ok(0)
+            } else {
+                doc.notes[*index] = text.clone();
+                Ok(1)
+            }
         }
         Command::SetPalette { index, rgba } => {
             doc.palette

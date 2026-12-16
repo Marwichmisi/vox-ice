@@ -19,6 +19,16 @@ enum Tool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrushMode {
+    Vox,
+    Box,
+    Face,
+    GeoLine,
+    GeoCircle,
+    Select,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Model,
     Render,
@@ -36,6 +46,22 @@ pub struct VoxIceApp {
     status: String,
     xs_path: String,
     selected_node: Option<i32>,
+    brush_mode: BrushMode,
+    pending: Option<[u32; 3]>,
+    brush_size: u32,
+    selection: std::collections::HashSet<(u8, u8, u8)>,
+    cam_slots: [Option<OrbitCamera>; 10],
+    cam_slot: usize,
+    anim_frame: usize,
+    anim_playing: bool,
+    last_anim: Option<std::time::Instant>,
+    synced_selected: u8,
+    picker_color: Color32,
+    rough_v: f32,
+    metal_v: f32,
+    emit_v: f32,
+    mat_type: String,
+    notes_buf: Vec<String>,
     render_tex: Option<egui::TextureHandle>,
     render_size: u32,
 }
@@ -70,6 +96,22 @@ impl Default for VoxIceApp {
                     .into(),
             xs_path: "assets/shaders/sphere.ice-xs".into(),
             selected_node: None,
+            brush_mode: BrushMode::Vox,
+            pending: None,
+            brush_size: 2,
+            selection: std::collections::HashSet::new(),
+            cam_slots: [None; 10],
+            cam_slot: 0,
+            anim_frame: 0,
+            anim_playing: false,
+            last_anim: None,
+            synced_selected: 0,
+            picker_color: Color32::from_rgb(214, 90, 46),
+            rough_v: 0.1,
+            metal_v: 0.0,
+            emit_v: 0.0,
+            mat_type: String::new(),
+            notes_buf: vec![String::new(); 32],
             render_tex: None,
             render_size: 512,
         };
@@ -253,6 +295,79 @@ impl VoxIceApp {
         });
     }
 
+    /// Reload picker/material widgets from document state when the
+    /// selected palette index changed.
+    fn sync_from_selection(&mut self) {
+        if self.synced_selected == self.selected && self.selected != 0 {
+            return;
+        }
+        self.synced_selected = self.selected;
+        let c = self.doc.palette.get(self.selected);
+        self.picker_color = Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a);
+        if let Some(m) = self
+            .doc
+            .materials
+            .get((self.selected as usize).saturating_sub(1))
+        {
+            self.rough_v = m.get("_rough").and_then(|s| s.parse().ok()).unwrap_or(0.1);
+            self.metal_v = m.get("_metal").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            self.emit_v = m.get("_emit").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            self.mat_type = m.kind().unwrap_or("").to_string();
+        }
+        self.notes_buf = (0..32)
+            .map(|i| self.doc.notes.get(i).cloned().unwrap_or_default())
+            .collect();
+    }
+
+    fn commit_picker(&mut self) {
+        let c = self.picker_color;
+        let cmd = Command::SetPalette {
+            index: self.selected,
+            rgba: [c.r(), c.g(), c.b(), c.a()],
+        };
+        if let Ok(n) = vox_core::apply(&mut self.doc, &mut self.journal, &cmd) {
+            if n > 0 {
+                self.render_tex = None;
+            }
+        }
+    }
+
+    fn commit_material(&mut self) {
+        let id = self.selected as u16;
+        if !(1..=255).contains(&id) {
+            self.status = "material applies to palette indices 1..255".into();
+            return;
+        }
+        let mut props = self.doc.materials[(id - 1) as usize].props.clone();
+        let set = |props: &mut Vec<(String, String)>, k: &str, v: String| {
+            if let Some(slot) = props.iter_mut().find(|(kk, _)| kk == k) {
+                slot.1 = v;
+            } else {
+                props.push((k.to_string(), v));
+            }
+        };
+        if self.mat_type.is_empty() {
+            props.retain(|(k, _)| k != "_type");
+        } else {
+            set(&mut props, "_type", self.mat_type.clone());
+        }
+        set(&mut props, "_rough", format!("{}", self.rough_v));
+        if self.metal_v > 0.0 || self.mat_type == "_metal" {
+            set(&mut props, "_metal", format!("{}", self.metal_v));
+        }
+        if self.emit_v > 0.0 || self.mat_type == "_emit" {
+            set(&mut props, "_emit", format!("{}", self.emit_v));
+        }
+        let cmd = Command::SetMaterial { id, props };
+        match vox_core::apply(&mut self.doc, &mut self.journal, &cmd) {
+            Ok(_) => {
+                self.status = format!("material {id} updated (revision {})", self.doc.revision);
+                self.render_tex = None;
+            }
+            Err(e) => self.status = format!("material refused: {e}"),
+        }
+    }
+
     fn apply_edit(&mut self, model: usize, edits: Vec<VoxelEdit>) {
         if edits.is_empty() {
             return;
@@ -281,6 +396,106 @@ impl VoxIceApp {
         let Some(hit) = vox_render::pick_voxel(model, origin, dir) else {
             return;
         };
+        let cell = [hit.cell[0] as u32, hit.cell[1] as u32, hit.cell[2] as u32];
+        let paint_index = if self.tool == Tool::Erase {
+            0
+        } else {
+            self.selected
+        };
+        match self.brush_mode {
+            BrushMode::Vox => {}
+            BrushMode::Box => {
+                match self.pending.take() {
+                    None => {
+                        self.pending = Some(cell);
+                        self.status = "box: first corner set, click opposite corner".into();
+                    }
+                    Some(a) => {
+                        let mn = [
+                            a[0].min(cell[0]) as u8,
+                            a[1].min(cell[1]) as u8,
+                            a[2].min(cell[2]) as u8,
+                        ];
+                        let mx = [
+                            a[0].max(cell[0]) as u8,
+                            a[1].max(cell[1]) as u8,
+                            a[2].max(cell[2]) as u8,
+                        ];
+                        let cmd = Command::FillBox {
+                            model: 0,
+                            min: mn,
+                            max: mx,
+                            index: paint_index,
+                        };
+                        match vox_core::apply(&mut self.doc, &mut self.journal, &cmd) {
+                            Ok(n) => {
+                                self.status = format!("box filled: {n} voxel(s)");
+                                self.render_tex = None;
+                            }
+                            Err(e) => self.status = format!("box refused: {e}"),
+                        }
+                    }
+                }
+                return;
+            }
+            BrushMode::Face => {
+                let normal = [
+                    hit.normal[0] as i32,
+                    hit.normal[1] as i32,
+                    hit.normal[2] as i32,
+                ];
+                let edits = vox_core::ops::extrude_face(
+                    model,
+                    cell,
+                    normal,
+                    1,
+                    paint_index,
+                    true,
+                    model.size(),
+                );
+                self.apply_edit(0, edits);
+                return;
+            }
+            BrushMode::GeoLine => {
+                match self.pending.take() {
+                    None => {
+                        self.pending = Some(cell);
+                        self.status = "line: start set, click end".into();
+                    }
+                    Some(a) => {
+                        let edits = vox_core::ops::line_edits(a, cell, paint_index, model.size());
+                        self.apply_edit(0, edits);
+                    }
+                }
+                return;
+            }
+            BrushMode::GeoCircle => {
+                let axis = (0..3)
+                    .max_by(|&x, &y| {
+                        hit.normal[x]
+                            .abs()
+                            .partial_cmp(&hit.normal[y].abs())
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .unwrap_or(2);
+                let edits = vox_core::ops::disc_edits(
+                    cell,
+                    axis,
+                    self.brush_size,
+                    false,
+                    paint_index,
+                    model.size(),
+                );
+                self.apply_edit(0, edits);
+                return;
+            }
+            BrushMode::Select => {
+                let region = vox_core::ops::flood_region(model, cell, true);
+                self.selection = region.into_iter().collect();
+                self.status = format!("selected {} voxel(s)", self.selection.len());
+                return;
+            }
+        }
         let edit = match self.tool {
             Tool::Erase => VoxelEdit {
                 x: hit.cell[0] as u8,
@@ -332,6 +547,24 @@ impl eframe::App for VoxIceApp {
         });
         if let Some(p) = dropped.first() {
             self.load_from(p);
+        }
+        self.sync_from_selection();
+        // Animation playback advance (UI-time only; core stays deterministic).
+        let anim_count = vox_core::scene::parse_scene(&self.doc.raw_chunks)
+            .map(|g| vox_core::world::animation_models(&g).len())
+            .unwrap_or(0);
+        if self.anim_playing && anim_count > 0 {
+            let now = std::time::Instant::now();
+            if self
+                .last_anim
+                .map(|t| now.duration_since(t).as_millis() >= 120)
+                .unwrap_or(true)
+            {
+                self.anim_frame = (self.anim_frame + 1) % anim_count;
+                self.last_anim = Some(now);
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(120));
         }
 
         let editing_text = ui.ctx().text_edit_focused();
@@ -397,6 +630,38 @@ impl eframe::App for VoxIceApp {
             } else if k2 {
                 self.selected = self.selected.saturating_add(1);
             }
+            // Brush modes (hotkey parity): V vox, F face, B box, L geo-line, N region select.
+            let (kv, kf, kb, kl, kn, k7, k8) = ui.ctx().input(|i| {
+                (
+                    i.key_pressed(egui::Key::V),
+                    i.key_pressed(egui::Key::F),
+                    i.key_pressed(egui::Key::B),
+                    i.key_pressed(egui::Key::L),
+                    i.key_pressed(egui::Key::N),
+                    i.key_pressed(egui::Key::Num7),
+                    i.key_pressed(egui::Key::Num8),
+                )
+            });
+            if kv {
+                self.brush_mode = BrushMode::Vox;
+            } else if kf {
+                self.brush_mode = BrushMode::Face;
+            } else if kb {
+                self.brush_mode = BrushMode::Box;
+            } else if kl {
+                self.brush_mode = BrushMode::GeoLine;
+            } else if kn {
+                self.brush_mode = BrushMode::Select;
+            }
+            if k7 {
+                self.cam_slots[self.cam_slot] = Some(self.camera);
+                self.status = format!("camera saved to slot {}", self.cam_slot);
+            } else if k8 {
+                if let Some(cam) = self.cam_slots[self.cam_slot] {
+                    self.camera = cam;
+                    self.status = format!("camera loaded from slot {}", self.cam_slot);
+                }
+            }
         }
 
         egui::Panel::top("top").show(ui, |ui| {
@@ -454,157 +719,318 @@ impl eframe::App for VoxIceApp {
         egui::Panel::right("side")
             .default_size(250.0)
             .show(ui, |ui| {
-                ui.heading("Brush");
-                ui.radio_value(&mut self.tool, Tool::Attach, "Attach [T]");
-                ui.radio_value(&mut self.tool, Tool::Erase, "Erase [R]");
-                ui.radio_value(&mut self.tool, Tool::Paint, "Paint [G]");
-                ui.separator();
-                ui.heading("Transform");
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Flip X").clicked() {
-                        self.apply_transform("Flip X", |m| vox_core::transform::flip(m, 0));
-                    }
-                    if ui.button("Flip Z").clicked() {
-                        self.apply_transform("Flip Z", |m| vox_core::transform::flip(m, 2));
-                    }
-                    if ui.button("Rot90 Z").clicked() {
-                        self.apply_transform("Rot90 Z", |m| vox_core::transform::rot90(m, 2, 1));
-                    }
-                    if ui.button("Scale2x").clicked() {
-                        self.apply_transform("Scale2x", vox_core::transform::scale2x);
-                    }
-                    if ui.button("Half").clicked() {
-                        self.apply_transform("Half", vox_core::transform::scale_half);
-                    }
-                    if ui.button("Dilate").clicked() {
-                        self.apply_transform("Dilate", vox_core::transform::dilate);
-                    }
-                    if ui.button("Erode").clicked() {
-                        self.apply_transform("Erode", vox_core::transform::erode);
-                    }
-                    if ui.button("Hull").clicked() {
-                        self.apply_transform("Hull", vox_core::transform::hull);
-                    }
-                });
-                ui.separator();
-                ui.heading("Voxel Shader (XS)");
-                ui.add(egui::TextEdit::singleline(&mut self.xs_path).desired_width(200.0));
-                if ui.button("Execute Shader").clicked() {
-                    self.execute_xs();
-                }
-                ui.separator();
-                ui.heading("Scene");
-                match vox_core::scene::parse_scene(&self.doc.raw_chunks) {
-                    Ok(graph) => {
-                        egui::ScrollArea::vertical()
-                            .max_height(150.0)
-                            .show(ui, |ui| {
-                                for n in &graph.nodes {
-                                    let (kind, label) = match n {
-                                        vox_core::scene::Node::Transform { id, .. } => {
-                                            ("T", format!("transform {id}"))
-                                        }
-                                        vox_core::scene::Node::Group { id, .. } => {
-                                            ("G", format!("group {id}"))
-                                        }
-                                        vox_core::scene::Node::Shape { id, models, .. } => (
-                                            "S",
-                                            format!(
-                                                "shape {id} (model {})",
-                                                models.first().map(|m| m.0).unwrap_or(-1)
-                                            ),
-                                        ),
-                                    };
-                                    let name =
-                                        n.name().map(|s| format!(" {s}")).unwrap_or_default();
-                                    if ui
-                                        .selectable_label(
-                                            self.selected_node == Some(n.id()),
-                                            format!("[{kind}] {label}{name}"),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.selected_node = Some(n.id());
-                                    }
-                                }
-                            });
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.heading("Brush");
+                    ui.radio_value(&mut self.tool, Tool::Attach, "Attach [T]");
+                    ui.radio_value(&mut self.tool, Tool::Erase, "Erase [R]");
+                    ui.radio_value(&mut self.tool, Tool::Paint, "Paint [G]");
+                    ui.label("Brush mode:");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut self.brush_mode, BrushMode::Vox, "Vox [V]");
+                        ui.selectable_value(&mut self.brush_mode, BrushMode::Box, "Box [B]");
+                        ui.selectable_value(&mut self.brush_mode, BrushMode::Face, "Face [F]");
+                        ui.selectable_value(&mut self.brush_mode, BrushMode::GeoLine, "Line [L]");
+                        ui.selectable_value(&mut self.brush_mode, BrushMode::GeoCircle, "Circle");
+                        ui.selectable_value(&mut self.brush_mode, BrushMode::Select, "Select [N]");
+                    });
+                    ui.add(egui::Slider::new(&mut self.brush_size, 1..=16).text("Brush size"));
+                    if self.brush_mode == BrushMode::Select {
+                        ui.label(format!("selection: {} voxel(s)", self.selection.len()));
                         ui.horizontal_wrapped(|ui| {
-                            if ui.button("New Object").clicked() {
-                                self.new_object();
+                            if ui.button("Fill Sel").clicked() {
+                                let edits: Vec<VoxelEdit> = self
+                                    .selection
+                                    .iter()
+                                    .map(|&(x, y, z)| VoxelEdit {
+                                        x,
+                                        y,
+                                        z,
+                                        index: self.selected,
+                                    })
+                                    .collect();
+                                self.apply_edit(0, edits);
                             }
-                            if ui.button("Delete").clicked() {
-                                if let Some(id) = self.selected_node {
-                                    let child = match graph.node(id) {
-                                        Some(vox_core::scene::Node::Transform {
-                                            child_id, ..
-                                        }) => Some(*child_id),
-                                        _ => None,
-                                    };
-                                    self.apply_scene_op("Delete node", |g| {
-                                        let mut ids = vec![id];
-                                        if let Some(c) = child {
-                                            ids.push(c);
-                                        }
-                                        vox_core::world::delete_nodes(g, &ids);
-                                        true
-                                    });
-                                    self.selected_node = None;
-                                }
+                            if ui.button("Erase Sel").clicked() {
+                                let edits: Vec<VoxelEdit> = self
+                                    .selection
+                                    .iter()
+                                    .map(|&(x, y, z)| VoxelEdit { x, y, z, index: 0 })
+                                    .collect();
+                                self.apply_edit(0, edits);
                             }
-                            if ui.button("Move +X").clicked() {
-                                if let Some(id) = self.selected_node {
-                                    self.apply_scene_op("Move +X", |g| {
-                                        vox_core::world::move_transform(g, id, [1, 0, 0])
-                                    });
-                                }
-                            }
-                            if ui.button("Move +Z").clicked() {
-                                if let Some(id) = self.selected_node {
-                                    self.apply_scene_op("Move +Z", |g| {
-                                        vox_core::world::move_transform(g, id, [0, 0, 1])
-                                    });
-                                }
-                            }
-                            if ui.button("Rotate Z").clicked() {
-                                if let Some(id) = self.selected_node {
-                                    self.apply_scene_op("Rotate Z", |g| {
-                                        vox_core::world::rotate_transform(g, id, 2, 1)
-                                    });
-                                }
+                            if ui.button("Clear Sel").clicked() {
+                                self.selection.clear();
                             }
                         });
                     }
-                    Err(e) => {
-                        ui.label(format!("scene unavailable: {e}"));
+                    ui.separator();
+                    ui.heading("Transform");
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Flip X").clicked() {
+                            self.apply_transform("Flip X", |m| vox_core::transform::flip(m, 0));
+                        }
+                        if ui.button("Flip Z").clicked() {
+                            self.apply_transform("Flip Z", |m| vox_core::transform::flip(m, 2));
+                        }
+                        if ui.button("Rot90 Z").clicked() {
+                            self.apply_transform("Rot90 Z", |m| {
+                                vox_core::transform::rot90(m, 2, 1)
+                            });
+                        }
+                        if ui.button("Scale2x").clicked() {
+                            self.apply_transform("Scale2x", vox_core::transform::scale2x);
+                        }
+                        if ui.button("Half").clicked() {
+                            self.apply_transform("Half", vox_core::transform::scale_half);
+                        }
+                        if ui.button("Dilate").clicked() {
+                            self.apply_transform("Dilate", vox_core::transform::dilate);
+                        }
+                        if ui.button("Erode").clicked() {
+                            self.apply_transform("Erode", vox_core::transform::erode);
+                        }
+                        if ui.button("Hull").clicked() {
+                            self.apply_transform("Hull", vox_core::transform::hull);
+                        }
+                    });
+                    ui.separator();
+                    ui.heading("Voxel Shader (XS)");
+                    ui.add(egui::TextEdit::singleline(&mut self.xs_path).desired_width(200.0));
+                    if ui.button("Execute Shader").clicked() {
+                        self.execute_xs();
                     }
-                }
-                ui.separator();
-                ui.heading("Palette");
-                egui::Grid::new("palette_grid")
-                    .spacing([2.0, 2.0])
-                    .show(ui, |ui| {
-                        for i in 1..=255u16 {
-                            let idx = i as u8;
-                            let c = self.doc.palette.get(idx);
-                            let col = Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a);
-                            let stroke = if idx == self.selected {
-                                egui::Stroke::new(2.0, Color32::from_rgb(196, 90, 46))
-                            } else {
-                                egui::Stroke::new(0.5, Color32::from_gray(160))
-                            };
-                            let cell = egui::Button::new("").fill(col).stroke(stroke).small();
-                            if ui.add_sized([13.0, 13.0], cell).clicked() {
-                                self.selected = idx;
+                    ui.separator();
+                    ui.heading("Scene");
+                    match vox_core::scene::parse_scene(&self.doc.raw_chunks) {
+                        Ok(graph) => {
+                            egui::ScrollArea::vertical()
+                                .max_height(150.0)
+                                .show(ui, |ui| {
+                                    for n in &graph.nodes {
+                                        let (kind, label) = match n {
+                                            vox_core::scene::Node::Transform { id, .. } => {
+                                                ("T", format!("transform {id}"))
+                                            }
+                                            vox_core::scene::Node::Group { id, .. } => {
+                                                ("G", format!("group {id}"))
+                                            }
+                                            vox_core::scene::Node::Shape { id, models, .. } => (
+                                                "S",
+                                                format!(
+                                                    "shape {id} (model {})",
+                                                    models.first().map(|m| m.0).unwrap_or(-1)
+                                                ),
+                                            ),
+                                        };
+                                        let name =
+                                            n.name().map(|s| format!(" {s}")).unwrap_or_default();
+                                        if ui
+                                            .selectable_label(
+                                                self.selected_node == Some(n.id()),
+                                                format!("[{kind}] {label}{name}"),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.selected_node = Some(n.id());
+                                        }
+                                    }
+                                });
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("New Object").clicked() {
+                                    self.new_object();
+                                }
+                                if ui.button("Delete").clicked() {
+                                    if let Some(id) = self.selected_node {
+                                        let child = match graph.node(id) {
+                                            Some(vox_core::scene::Node::Transform {
+                                                child_id,
+                                                ..
+                                            }) => Some(*child_id),
+                                            _ => None,
+                                        };
+                                        self.apply_scene_op("Delete node", |g| {
+                                            let mut ids = vec![id];
+                                            if let Some(c) = child {
+                                                ids.push(c);
+                                            }
+                                            vox_core::world::delete_nodes(g, &ids);
+                                            true
+                                        });
+                                        self.selected_node = None;
+                                    }
+                                }
+                                if ui.button("Move +X").clicked() {
+                                    if let Some(id) = self.selected_node {
+                                        self.apply_scene_op("Move +X", |g| {
+                                            vox_core::world::move_transform(g, id, [1, 0, 0])
+                                        });
+                                    }
+                                }
+                                if ui.button("Move +Z").clicked() {
+                                    if let Some(id) = self.selected_node {
+                                        self.apply_scene_op("Move +Z", |g| {
+                                            vox_core::world::move_transform(g, id, [0, 0, 1])
+                                        });
+                                    }
+                                }
+                                if ui.button("Rotate Z").clicked() {
+                                    if let Some(id) = self.selected_node {
+                                        self.apply_scene_op("Rotate Z", |g| {
+                                            vox_core::world::rotate_transform(g, id, 2, 1)
+                                        });
+                                    }
+                                }
+                            });
+                            let anims = vox_core::world::animation_models(&graph);
+                            if !anims.is_empty() {
+                                ui.label(format!("Animation: {} frame(s)", anims.len()));
+                                if self.anim_frame >= anims.len() {
+                                    self.anim_frame = 0;
+                                }
+                                let mut f = self.anim_frame as f32;
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut f, 0.0..=((anims.len() - 1) as f32))
+                                            .text("Frame"),
+                                    )
+                                    .changed()
+                                {
+                                    self.anim_frame = f as usize;
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button("Prev").clicked() {
+                                        self.anim_frame = self
+                                            .anim_frame
+                                            .checked_sub(1)
+                                            .unwrap_or(anims.len() - 1);
+                                    }
+                                    if ui
+                                        .button(if self.anim_playing { "Pause" } else { "Play" })
+                                        .clicked()
+                                    {
+                                        self.anim_playing = !self.anim_playing;
+                                        self.last_anim = None;
+                                    }
+                                    if ui.button("Next").clicked() {
+                                        self.anim_frame = (self.anim_frame + 1) % anims.len();
+                                    }
+                                    ui.label(format!("{}/{}", self.anim_frame + 1, anims.len()));
+                                });
                             }
-                            if i % 16 == 0 {
-                                ui.end_row();
+                        }
+                        Err(e) => {
+                            ui.label(format!("scene unavailable: {e}"));
+                        }
+                    }
+                    ui.separator();
+                    ui.heading("Palette");
+                    egui::Grid::new("palette_grid")
+                        .spacing([2.0, 2.0])
+                        .show(ui, |ui| {
+                            for i in 1..=255u16 {
+                                let idx = i as u8;
+                                let c = self.doc.palette.get(idx);
+                                let col = Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a);
+                                let stroke = if idx == self.selected {
+                                    egui::Stroke::new(2.0, Color32::from_rgb(196, 90, 46))
+                                } else {
+                                    egui::Stroke::new(0.5, Color32::from_gray(160))
+                                };
+                                let cell = egui::Button::new("").fill(col).stroke(stroke).small();
+                                if ui.add_sized([13.0, 13.0], cell).clicked() {
+                                    self.selected = idx;
+                                }
+                                if i % 16 == 0 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                    ui.label(format!("selected index {}", self.selected));
+                    ui.horizontal(|ui| {
+                        ui.label("Picker:");
+                        let mut rgb = [
+                            self.picker_color.r(),
+                            self.picker_color.g(),
+                            self.picker_color.b(),
+                        ];
+                        if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
+                            self.picker_color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                            self.commit_picker();
+                        }
+                    });
+                    egui::CollapsingHeader::new("Palette Notes")
+                        .id_salt("palette_notes")
+                        .show(ui, |ui| {
+                            for i in 0..32 {
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.notes_buf[i])
+                                        .desired_width(220.0),
+                                );
+                                if resp.lost_focus() {
+                                    let text = self.notes_buf[i].clone();
+                                    let cmd = Command::SetNote { index: i, text };
+                                    if let Err(e) =
+                                        vox_core::apply(&mut self.doc, &mut self.journal, &cmd)
+                                    {
+                                        self.status = format!("note refused: {e}");
+                                    } else {
+                                        self.render_tex = None;
+                                    }
+                                }
+                            }
+                        });
+                    ui.separator();
+                    ui.heading("Material");
+                    ui.horizontal(|ui| {
+                        ui.label("Type:");
+                        for (label, val) in [
+                            ("Diffuse", ""),
+                            ("Metal", "_metal"),
+                            ("Glass", "_glass"),
+                            ("Emit", "_emit"),
+                            ("Plastic", "_plastic"),
+                            ("Media", "_media"),
+                        ] {
+                            ui.selectable_value(&mut self.mat_type, val.to_string(), label);
+                        }
+                    });
+                    ui.add(egui::Slider::new(&mut self.rough_v, 0.0..=1.0).text("Roughness"));
+                    ui.add(egui::Slider::new(&mut self.metal_v, 0.0..=1.0).text("Metallic"));
+                    ui.add(egui::Slider::new(&mut self.emit_v, 0.0..=10.0).text("Emit"));
+                    if ui.button("Apply Material").clicked() {
+                        self.commit_material();
+                    }
+                    ui.separator();
+                    ui.heading("Camera");
+                    ui.add(
+                        egui::Slider::new(&mut self.camera.azimuth_deg, -180.0..=180.0).text("Yaw"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.camera.elevation_deg, -85.0..=85.0)
+                            .text("Pitch"),
+                    );
+                    ui.add(egui::Slider::new(&mut self.camera.zoom, 0.15..=8.0).text("Zoom"));
+                    ui.horizontal_wrapped(|ui| {
+                        for slot in 0..10 {
+                            ui.selectable_value(&mut self.cam_slot, slot, slot.to_string());
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Save Slot [7]").clicked() {
+                            self.cam_slots[self.cam_slot] = Some(self.camera);
+                            self.status = format!("camera saved to slot {}", self.cam_slot);
+                        }
+                        if ui.button("Load Slot [8]").clicked() {
+                            if let Some(cam) = self.cam_slots[self.cam_slot] {
+                                self.camera = cam;
+                                self.status = format!("camera loaded from slot {}", self.cam_slot);
                             }
                         }
                     });
-                ui.label(format!("selected index {}", self.selected));
-                ui.separator();
-                ui.label("Camera: right-drag orbit · wheel zoom · WASDQE pan");
-                ui.label("1/2 prev/next color · Ctrl+Z/Y undo/redo · Ctrl+S save · F2 mode");
+                    ui.separator();
+                    ui.label("Camera: right-drag orbit · wheel zoom · WASDQE pan");
+                    ui.label("1/2 prev/next color · Ctrl+Z/Y undo/redo · Ctrl+S save · F2 mode");
+                });
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
@@ -613,7 +1039,13 @@ impl eframe::App for VoxIceApp {
                     let avail = ui.available_size();
                     let (rect, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
                     if !self.doc.models.is_empty() {
-                        paint_scene(ui, rect, &self.doc, &self.camera);
+                        paint_scene(
+                            ui,
+                            rect,
+                            &self.doc,
+                            &self.camera,
+                            (anim_count > 0).then_some(self.anim_frame as i32),
+                        );
                     }
                     // Orbit with right mouse.
                     if response.dragged_by(PointerButton::Secondary) {

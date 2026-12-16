@@ -68,6 +68,180 @@ pub fn sphere_edits(center: [f32; 3], radius: f32, index: u8, size: [u32; 3]) ->
     out
 }
 
+/// 3D Bresenham line between two voxel coords (Geo *Line* brush),
+/// clipped to `size`, endpoints included.
+pub fn line_edits(a: [u32; 3], b: [u32; 3], index: u8, size: [u32; 3]) -> Vec<VoxelEdit> {
+    // Parametric dominant-axis stepping: step i rounds each axis linearly;
+    // the dominant axis advances every step, so points never duplicate.
+    let mut out = Vec::new();
+    let d = [
+        b[0] as i32 - a[0] as i32,
+        b[1] as i32 - a[1] as i32,
+        b[2] as i32 - a[2] as i32,
+    ];
+    let steps = d[0].abs().max(d[1].abs()).max(d[2].abs());
+    if steps == 0 {
+        if a.iter().zip(size).all(|(&v, m)| v < m) {
+            out.push(VoxelEdit {
+                x: a[0] as u8,
+                y: a[1] as u8,
+                z: a[2] as u8,
+                index,
+            });
+        }
+        return out;
+    }
+    for i in 0..=steps {
+        let p = [
+            a[0] as i32 + (d[0] as f32 * i as f32 / steps as f32).round() as i32,
+            a[1] as i32 + (d[1] as f32 * i as f32 / steps as f32).round() as i32,
+            a[2] as i32 + (d[2] as f32 * i as f32 / steps as f32).round() as i32,
+        ];
+        if p.iter().zip(size).all(|(&v, m)| v >= 0 && (v as u32) < m) {
+            let e = VoxelEdit {
+                x: p[0] as u8,
+                y: p[1] as u8,
+                z: p[2] as u8,
+                index,
+            };
+            if out.last() != Some(&e) {
+                out.push(e);
+            }
+        }
+    }
+    out
+}
+
+/// Flat disc stamp in the plane perpendicular to `axis` (Geo *Circle*),
+/// `square = false`; square stamp when true. Clipped to `size`.
+pub fn disc_edits(
+    center: [u32; 3],
+    axis: usize,
+    radius: u32,
+    square: bool,
+    index: u8,
+    size: [u32; 3],
+) -> Vec<VoxelEdit> {
+    let mut out = Vec::new();
+    let others: Vec<usize> = (0..3).filter(|&a| a != axis).collect();
+    let r = radius as i32;
+    for du in -r..=r {
+        for dv in -r..=r {
+            let inside = if square {
+                du.abs() <= r && dv.abs() <= r
+            } else {
+                du * du + dv * dv <= r * r
+            };
+            if !inside {
+                continue;
+            }
+            let mut c = [0i32; 3];
+            c[axis] = center[axis] as i32;
+            c[others[0]] = center[others[0]] as i32 + du;
+            c[others[1]] = center[others[1]] as i32 + dv;
+            if c.iter().zip(size).all(|(&v, m)| v >= 0 && (v as u32) < m) {
+                out.push(VoxelEdit {
+                    x: c[0] as u8,
+                    y: c[1] as u8,
+                    z: c[2] as u8,
+                    index,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Connected region containing `seed` (6-connectivity). With
+/// `same_color`, only voxels sharing the seed's index are included;
+/// otherwise any occupied voxel connected to the seed (Geo region).
+/// Returns occupied coordinates in deterministic BFS order.
+pub fn flood_region(model: &crate::Model, seed: [u32; 3], same_color: bool) -> Vec<(u8, u8, u8)> {
+    use std::collections::{HashSet, VecDeque};
+    let Ok(seed_idx) = model.get(seed[0], seed[1], seed[2]) else {
+        return Vec::new();
+    };
+    if seed_idx == 0 {
+        return Vec::new();
+    }
+    let size = model.size();
+    let mut visited: HashSet<(u8, u8, u8)> = HashSet::new();
+    let mut queue: VecDeque<(u8, u8, u8)> = VecDeque::new();
+    let start = (seed[0] as u8, seed[1] as u8, seed[2] as u8);
+    visited.insert(start);
+    queue.push_back(start);
+    let mut out = Vec::new();
+    while let Some((x, y, z)) = queue.pop_front() {
+        out.push((x, y, z));
+        for (dx, dy, dz) in [
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+        ] {
+            let (nx, ny, nz) = (x as i32 + dx, y as i32 + dy, z as i32 + dz);
+            if nx < 0
+                || ny < 0
+                || nz < 0
+                || nx as u32 >= size[0]
+                || ny as u32 >= size[1]
+                || nz as u32 >= size[2]
+            {
+                continue;
+            }
+            let key = (nx as u8, ny as u8, nz as u8);
+            if visited.contains(&key) {
+                continue;
+            }
+            let Ok(v) = model.get(nx as u32, ny as u32, nz as u32) else {
+                continue;
+            };
+            if v == 0 || (same_color && v != seed_idx) {
+                continue;
+            }
+            visited.insert(key);
+            queue.push_back(key);
+        }
+    }
+    out
+}
+
+/// Face-brush extrusion: flood the same-color (or any-occupied) region
+/// on the plane of the clicked face and extrude it `depth` voxels along
+/// `normal` (unit axis). The clicked cell is `hit_cell`.
+pub fn extrude_face(
+    model: &crate::Model,
+    hit_cell: [u32; 3],
+    normal: [i32; 3],
+    depth: u32,
+    index: u8,
+    same_color: bool,
+    size: [u32; 3],
+) -> Vec<VoxelEdit> {
+    let region = flood_region(model, hit_cell, same_color);
+    let mut out = Vec::new();
+    for (x, y, z) in region {
+        for d in 1..=depth {
+            let c = [
+                x as i32 + normal[0] * d as i32,
+                y as i32 + normal[1] * d as i32,
+                z as i32 + normal[2] * d as i32,
+            ];
+            if c.iter().zip(size).all(|(&v, m)| v >= 0 && (v as u32) < m) {
+                out.push(VoxelEdit {
+                    x: c[0] as u8,
+                    y: c[1] as u8,
+                    z: c[2] as u8,
+                    index,
+                });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,5 +260,29 @@ mod tests {
         assert_eq!(a, b);
         assert!(a.len() >= 27);
         assert!(a.iter().all(|v| v.index == 7));
+    }
+
+    #[test]
+    fn line_disc_flood_extrude() {
+        let line = line_edits([0, 0, 0], [3, 0, 0], 5, [4, 4, 4]);
+        assert_eq!(line.len(), 4);
+        let diag = line_edits([0, 0, 0], [2, 2, 0], 5, [4, 4, 4]);
+        assert!(diag.len() >= 3);
+        let disc = disc_edits([4, 4, 4], 2, 1, false, 9, [9, 9, 9]);
+        assert_eq!(disc.len(), 5); // centre + 4 neighbours in plane
+        let square = disc_edits([4, 4, 4], 2, 1, true, 9, [9, 9, 9]);
+        assert_eq!(square.len(), 9);
+
+        let mut m = crate::Model::new([4, 4, 2]).unwrap();
+        m.set(1, 1, 0, 7).unwrap();
+        m.set(2, 1, 0, 7).unwrap();
+        m.set(2, 2, 0, 8).unwrap();
+        let region = flood_region(&m, [1, 1, 0], true);
+        assert_eq!(region.len(), 2);
+        let geo = flood_region(&m, [1, 1, 0], false);
+        assert_eq!(geo.len(), 3);
+        let ext = extrude_face(&m, [1, 1, 0], [0, 0, 1], 1, 3, true, [4, 4, 2]);
+        assert_eq!(ext.len(), 2);
+        assert!(ext.iter().all(|v| v.z == 1 && v.index == 3));
     }
 }
