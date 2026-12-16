@@ -26,6 +26,9 @@ pub struct MeshOptions {
     /// true = export model-local coordinates (ignore scene transforms);
     /// false = world-space objects (reference default).
     pub local_space: bool,
+    /// true = greedily merge coplanar adjacent faces of equal palette
+    /// index into rectangles (reference `io_obj` merge option).
+    pub merge_faces: bool,
 }
 
 impl Default for MeshOptions {
@@ -35,6 +38,7 @@ impl Default for MeshOptions {
             y_up: true,
             cw: false,
             local_space: false,
+            merge_faces: false,
         }
     }
 }
@@ -82,6 +86,8 @@ struct Quad {
     corners: [[i32; 3]; 4],
     index: u8,
     normal: [i32; 3],
+    /// Owning voxel cell (needed by greedy face merging).
+    cell: [i32; 3],
 }
 
 fn collect_quads(model: &Model) -> Vec<Quad> {
@@ -100,16 +106,133 @@ fn collect_quads(model: &Model) -> Vec<Quad> {
                 corners: pts,
                 index: v.index,
                 normal: delta,
+                cell: [x, y, z],
             });
         }
     }
     quads
 }
 
+/// Greedy coplanar merge: group unit quads by (normal, plane, palette
+/// index), then expand maximal rectangles per slice. Winding of the
+/// source face template is preserved on merged rectangles.
+fn merge_quads(quads: Vec<Quad>) -> Vec<Quad> {
+    use std::collections::HashSet;
+    // (axis, plane coord, index, in-plane axis A, in-plane axis B)
+    type SliceKey = ([i32; 3], i32, u8);
+    let mut groups: HashMap<SliceKey, HashSet<(i32, i32)>> = HashMap::new();
+    let mut templates: HashMap<[i32; 3], [[i32; 3]; 4]> = HashMap::new();
+    for q in &quads {
+        let axis = (0..3).find(|&a| q.normal[a] != 0).unwrap();
+        let plane = q.corners[0][axis];
+        let others: Vec<usize> = (0..3).filter(|&a| a != axis).collect();
+        groups
+            .entry((q.normal, plane, q.index))
+            .or_default()
+            .insert((q.cell[others[0]], q.cell[others[1]]));
+        templates
+            .entry(q.normal)
+            .or_insert_with(|| FACES.iter().find(|f| f.0 == q.normal).unwrap().1);
+        let _ = axis;
+    }
+    let mut out = Vec::new();
+    for ((normal, plane, index), cells) in groups {
+        let axis = (0..3).find(|&a| normal[a] != 0).unwrap();
+        let others: Vec<usize> = (0..3).filter(|&a| a != axis).collect();
+        let (a_ax, b_ax) = (others[0], others[1]);
+        let tpl = templates[&normal];
+        let mut remaining: HashSet<(i32, i32)> = cells;
+        let mut sorted: Vec<(i32, i32)> = remaining.iter().copied().collect();
+        sorted.sort();
+        for &(u0, v0) in &sorted {
+            if !remaining.contains(&(u0, v0)) {
+                continue;
+            }
+            // Expand along A (ea direction axis) as far as possible.
+            // Cell coordinates here are (a_ax, b_ax); ea may run along
+            // either, so expand in cell space along the ea component.
+            let (mut w, mut h) = (1i32, 1i32);
+            // Width along first cell coordinate.
+            while remaining.contains(&(u0 + w, v0)) {
+                w += 1;
+            }
+            // Height along second, only while the full row segment holds.
+            'grow: while {
+                let vv = v0 + h;
+                (0..w).all(|d| remaining.contains(&(u0 + d, vv)))
+            } {
+                h += 1;
+                if h > 4096 {
+                    break 'grow;
+                }
+            }
+            for du in 0..w {
+                for dv in 0..h {
+                    remaining.remove(&(u0 + du, v0 + dv));
+                }
+            }
+            // Merged corners: affine map of the unit template onto the
+            // rectangle extent (offset 0 -> lo, 1 -> hi per in-plane
+            // axis). This preserves template winding for every face,
+            // including templates whose first edge runs negatively.
+            let lattice = |cu: i32, cv: i32| {
+                let mut pt = [0i32; 3];
+                pt[axis] = plane;
+                pt[a_ax] = cu;
+                pt[b_ax] = cv;
+                pt
+            };
+            let corners = [
+                lattice(
+                    if tpl[0][a_ax] == 0 { u0 } else { u0 + w },
+                    if tpl[0][b_ax] == 0 { v0 } else { v0 + h },
+                ),
+                lattice(
+                    if tpl[1][a_ax] == 0 { u0 } else { u0 + w },
+                    if tpl[1][b_ax] == 0 { v0 } else { v0 + h },
+                ),
+                lattice(
+                    if tpl[2][a_ax] == 0 { u0 } else { u0 + w },
+                    if tpl[2][b_ax] == 0 { v0 } else { v0 + h },
+                ),
+                lattice(
+                    if tpl[3][a_ax] == 0 { u0 } else { u0 + w },
+                    if tpl[3][b_ax] == 0 { v0 } else { v0 + h },
+                ),
+            ];
+            let mut cell = [0i32; 3];
+            cell[a_ax] = u0;
+            cell[b_ax] = v0;
+            out.push(Quad {
+                corners,
+                index,
+                normal,
+                cell,
+            });
+        }
+    }
+    out
+}
+
 fn maybe_flip(pts: &mut [[i32; 3]; 4], flip: bool) {
     if flip {
         pts.reverse();
     }
+}
+
+/// Copy of `model` (same size) restricted to the selected voxels;
+/// used by selection-only mesh exports (reference io selection mode).
+pub fn selection_model(
+    model: &Model,
+    selection: &std::collections::HashSet<(u8, u8, u8)>,
+) -> Model {
+    let mut out = Model::new(model.size()).expect("same size as source model");
+    for v in model.voxels() {
+        if selection.contains(&(v.x, v.y, v.z)) {
+            let _ = out.set(v.x as u32, v.y as u32, v.z as u32, v.index);
+        }
+    }
+    out
 }
 
 /// Export the whole document (all models at their own origin) as OBJ.
@@ -213,7 +336,13 @@ pub fn export_obj(doc: &Document, name: &str, opts: &MeshOptions) -> (String, St
     let mut faces_text = String::new();
     for item in &items {
         faces_text.push_str(&format!("o {}\n", item.label));
-        for mut q in collect_quads(item.model) {
+        let quads = collect_quads(item.model);
+        let quads = if opts.merge_faces {
+            merge_quads(quads)
+        } else {
+            quads
+        };
+        for mut q in quads {
             maybe_flip(&mut q.corners, opts.cw);
             // Transform normal by rotation, then axis-map.
             let nd = [
@@ -293,7 +422,13 @@ pub fn export_ply(doc: &Document, opts: &MeshOptions) -> String {
     let mut faces: Vec<([usize; 4], u8)> = Vec::new();
     let mut vert_lines: Vec<String> = Vec::new();
     for model in &doc.models {
-        for mut q in collect_quads(model) {
+        let quads = collect_quads(model);
+        let quads = if opts.merge_faces {
+            merge_quads(quads)
+        } else {
+            quads
+        };
+        for mut q in quads {
             maybe_flip(&mut q.corners, opts.cw);
             let mut ids = [0usize; 4];
             for (i, corner) in q.corners.iter().enumerate() {
@@ -355,6 +490,54 @@ mod tests {
         doc.models[0].set(1, 0, 0, 3).unwrap();
         let (obj, _) = export_obj(&doc, "pair", &MeshOptions::default());
         assert_eq!(obj.lines().filter(|l| l.starts_with("f ")).count(), 10);
+    }
+
+    #[test]
+    fn merge_faces_collapses_coplanar_equal_color() {
+        // 3x3x1 plate, single colour: merged surface = 6 rectangles
+        // (top, bottom, 4 sides), 8 corner vertices.
+        let mut doc = Document::default();
+        let mut m = Model::new([3, 3, 1]).unwrap();
+        for y in 0..3 {
+            for x in 0..3 {
+                m.set(x, y, 0, 3).unwrap();
+            }
+        }
+        doc.models.push(m);
+        doc.palette.set(3, Rgba::new(255, 0, 0, 255));
+        let merged = MeshOptions {
+            merge_faces: true,
+            ..Default::default()
+        };
+        let (obj, _) = export_obj(&doc, "plate", &merged);
+        assert_eq!(obj.lines().filter(|l| l.starts_with("f ")).count(), 6);
+        assert_eq!(obj.lines().filter(|l| l.starts_with("v ")).count(), 8);
+        // Distinct colours never merge across the colour boundary:
+        // two side-by-side voxels -> 10 faces even when merging.
+        let mut doc2 = tiny_doc();
+        doc2.models[0] = Model::new([2, 1, 1]).unwrap();
+        doc2.models[0].set(0, 0, 0, 3).unwrap();
+        doc2.models[0].set(1, 0, 0, 4).unwrap();
+        doc2.palette.set(4, Rgba::new(0, 255, 0, 255));
+        let (obj2, _) = export_obj(&doc2, "pair2", &merged);
+        assert_eq!(obj2.lines().filter(|l| l.starts_with("f ")).count(), 10);
+        // PLY honours the same option.
+        let ply = export_ply(&doc, &merged);
+        assert!(ply.contains("element face 6"), "{ply}");
+    }
+
+    #[test]
+    fn selection_model_restricts_to_selected_voxels() {
+        let mut m = Model::new([3, 1, 1]).unwrap();
+        m.set(0, 0, 0, 3).unwrap();
+        m.set(1, 0, 0, 3).unwrap();
+        m.set(2, 0, 0, 3).unwrap();
+        let sel: std::collections::HashSet<(u8, u8, u8)> =
+            [(1, 0, 0), (2, 0, 0)].into_iter().collect();
+        let sub = selection_model(&m, &sel);
+        assert_eq!(sub.voxel_count(), 2);
+        assert_eq!(sub.get(0, 0, 0).unwrap(), 0);
+        assert_eq!(sub.get(1, 0, 0).unwrap(), 3);
     }
 
     #[test]

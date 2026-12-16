@@ -68,6 +68,60 @@ fn fresnel(cosi: f32, ior: f32) -> f32 {
     f0 + (1.0 - f0) * m.powi(5)
 }
 
+/// Importance-sample a GGX half-vector (Walter et al.) for roughness
+/// `rough` in (0,1], reflect `dir` about it. None if the reflected ray
+/// goes below the surface (caller falls back to jittered reflection).
+fn ggx_reflect(dir: [f32; 3], n: [f32; 3], rough: f32, rng: &mut Rng) -> Option<[f32; 3]> {
+    let alpha = rough.clamp(0.02, 1.0).powi(2);
+    let xi = rng.next_f32();
+    let phi = 2.0 * std::f32::consts::PI * rng.next_f32();
+    let cos_t = ((1.0 - xi) / (1.0 + (alpha * alpha - 1.0) * xi))
+        .max(0.0)
+        .sqrt();
+    let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
+    let upref = if n[2].abs() > 0.99 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let t = norm(cross(upref, n));
+    let b = cross(n, t);
+    let h = norm(add(
+        add(scale(t, sin_t * phi.cos()), scale(b, sin_t * phi.sin())),
+        scale(n, cos_t),
+    ));
+    let out = reflect(dir, h);
+    if dot(out, n) > 0.0 {
+        Some(norm(out))
+    } else {
+        None
+    }
+}
+
+/// Henyey-Greenstein phase sampling around `dir` (media `_g` prop).
+fn hg_dir(dir: [f32; 3], g: f32, rng: &mut Rng) -> [f32; 3] {
+    let xi = rng.next_f32();
+    let cos_t = if g.abs() < 1e-3 {
+        2.0 * xi - 1.0
+    } else {
+        let x = (1.0 - g * g) / (1.0 - g + 2.0 * g * xi);
+        ((1.0 + g * g - x * x) / (2.0 * g)).clamp(-1.0, 1.0)
+    };
+    let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
+    let phi = 2.0 * std::f32::consts::PI * rng.next_f32();
+    let upref = if dir[2].abs() > 0.99 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let t = norm(cross(upref, dir));
+    let b = cross(dir, t);
+    norm(add(
+        add(scale(t, sin_t * phi.cos()), scale(b, sin_t * phi.sin())),
+        scale(dir, cos_t),
+    ))
+}
+
 fn cosine_dir(n: [f32; 3], rng: &mut Rng) -> [f32; 3] {
     let u = rng.next_f32();
     let v = rng.next_f32();
@@ -149,12 +203,15 @@ pub(super) fn trace_path(
     let mut radiance = [0.0f32; 3];
     let mut first_hit = true;
     let mut medium: Option<Medium> = None;
+    // Scatter medium state: (albedo tint, sigma, g, current cell).
+    let mut scatter: Option<([f32; 3], f32, f32, [i32; 3])> = None;
     let mut dist_in_glass = 0.0f32;
     let mut total_dist = 0.0f32;
     for _ in 0..opts.bounces {
-        let hit_opt = match &medium {
-            Some((_, _, _, cell)) => pick_voxel_excluding(model, origin, dir, *cell),
-            None => pick_voxel(model, origin, dir),
+        let hit_opt = match (&medium, &scatter) {
+            (Some((_, _, _, cell)), _) => pick_voxel_excluding(model, origin, dir, *cell),
+            (_, Some((_, _, _, cell))) => pick_voxel_excluding(model, origin, dir, *cell),
+            _ => pick_voxel(model, origin, dir),
         };
         let Some(mut hit) = hit_opt else {
             if let Some((_, _, tint, _)) = medium {
@@ -187,6 +244,24 @@ pub(super) fn trace_path(
                 hit_any,
             );
         };
+        // Scatter medium: sample an exponential free flight inside the
+        // medium; a scatter event before the boundary resamples the
+        // direction (Henyey-Greenstein), otherwise we exit the medium.
+        if let Some((salbedo, sigma, g, _)) = scatter {
+            let s = (-(1.0 - rng.next_f32()).ln()) / sigma.max(1e-4);
+            if s < hit.t {
+                total_dist += s;
+                let sp = add(origin, scale(dir, s));
+                throughput = mul3(throughput, salbedo);
+                if throughput.iter().all(|v| *v < 0.001) {
+                    break;
+                }
+                dir = hg_dir(dir, g, rng);
+                origin = add(sp, scale(dir, 0.001));
+                continue;
+            }
+            scatter = None;
+        }
         total_dist += hit.t.max(0.0);
         let point = add(origin, scale(dir, hit.t.max(0.0)));
         // Exiting a glass medium at this boundary: refract out (or TIR).
@@ -231,7 +306,17 @@ pub(super) fn trace_path(
                 hit_any = true;
                 return (apply_fog(radiance, total_dist, opts), hit_any);
             }
-            "_glass" | "_media" => {
+            "_media" | "_scatter" => {
+                // Volumetric scattering medium (cloud/smoke): enter it;
+                // free-flight sampling happens at the top of the loop.
+                let m = mat.unwrap();
+                let sigma = mat_float(m, "_sigma", mat_float(m, "_density", 1.0)).max(0.01);
+                let g = mat_float(m, "_g", 0.41).clamp(-0.9, 0.9);
+                scatter = Some((albedo, sigma, g, hit.cell));
+                origin = add(point, scale(dir, 0.001));
+                let _ = &mut hit;
+            }
+            "_glass" => {
                 let m = mat.unwrap();
                 let ior = {
                     let ri = mat_float(m, "_ri", 0.0);
@@ -265,15 +350,29 @@ pub(super) fn trace_path(
             "_metal" => {
                 let rough = mat.map(|m| mat_float(m, "_rough", 0.1)).unwrap_or(0.1);
                 let reflected = reflect(dir, n);
-                let jitter = cosine_dir(n, rng);
-                let d = norm([
-                    reflected[0] + jitter[0] * rough,
-                    reflected[1] + jitter[1] * rough,
-                    reflected[2] + jitter[2] * rough,
-                ]);
+                // GGX importance sampling (MIS-style gloss): the sun is
+                // a delta light evaluated on the first diffuse hit, so
+                // the GGX-sampled indirect lobe is the complementary
+                // estimator for the specular bounce.
+                let d = match ggx_reflect(dir, n, rough, rng) {
+                    Some(v) => v,
+                    None => {
+                        let jitter = cosine_dir(n, rng);
+                        let j = norm([
+                            reflected[0] + jitter[0] * rough,
+                            reflected[1] + jitter[1] * rough,
+                            reflected[2] + jitter[2] * rough,
+                        ]);
+                        if dot(j, n) > 0.0 {
+                            j
+                        } else {
+                            reflected
+                        }
+                    }
+                };
                 throughput = mul3(throughput, albedo);
                 origin = add(point, scale(n, 0.001));
-                dir = if dot(d, n) > 0.0 { d } else { reflected };
+                dir = d;
             }
             _ => {
                 // Direct sun lighting with shadow ray (first hit only).

@@ -273,10 +273,24 @@ mod tests {
 
     #[test]
     fn shipped_shaders_run() {
-        // Sources are read from the audit workspace when present (skipped
-        // in clean CI checkouts without the reference folder).
-        let base = "/media/marwane/70C22D9422EFD8893/REA/vox/MagicaVoxel-0.99.7.1-win64/shader";
+        // Sources are read from the reference folder when present:
+        // $VOX_FIXTURES_DIR/shader, else the audit workspace path.
+        // Skipped only in clean checkouts without any reference folder.
+        let env_base = std::env::var("VOX_FIXTURES_DIR").ok();
+        let base = match &env_base {
+            Some(d) => {
+                let dir = std::path::PathBuf::from(d);
+                [dir.join("shader"), dir.join("../shader"), dir.clone()]
+                    .into_iter()
+                    .find(|p| p.join("sphere.txt").exists())
+                    .unwrap_or_else(|| dir.join("shader"))
+            }
+            None => std::path::PathBuf::from(
+                "/media/marwane/70C22D9422EFD8893/REA/vox/MagicaVoxel-0.99.7.1-win64/shader",
+            ),
+        };
         let pal = Palette::default();
+        let mut counts = Vec::new();
         for name in [
             "sphere",
             "round",
@@ -286,16 +300,34 @@ mod tests {
             "mandelbulb",
             "stair",
         ] {
-            let Ok(src) = std::fs::read_to_string(format!("{base}/{name}.txt")) else {
+            let Ok(src) = std::fs::read_to_string(base.join(format!("{name}.txt"))) else {
+                if env_base.is_some() {
+                    panic!("VOX_FIXTURES_DIR set but shader {name}.txt missing in {base:?}");
+                }
                 continue;
             };
             let p = XsParams {
                 sels: vec![7, 8, 9],
+                args: [("m_radius".into(), 3.0), ("m_gear".into(), 6.0)]
+                    .into_iter()
+                    .collect(),
                 ..Default::default()
             };
             let out = apply_xs(&vol(&pal), &pal, &src, &p)
                 .unwrap_or_else(|e| panic!("shader {name} failed: {e}"));
-            eprintln!("shader {name}: {} voxels", out.voxel_count());
+            let n = out.voxel_count();
+            assert!(n > 0, "shader {name} produced an empty volume");
+            eprintln!("shader {name}: {n} voxels");
+            counts.push(n);
+        }
+        if std::env::var("VOX_FIXTURES_DIR").is_ok() {
+            assert_eq!(counts.len(), 7, "all 7 shipped shaders must run");
+            // Distinct shaders must not collapse to identical volumes
+            // on the same 8^3 input (count signature sanity).
+            let mut uniq = counts.clone();
+            uniq.sort_unstable();
+            uniq.dedup();
+            assert!(uniq.len() >= 5, "shader outputs too uniform: {counts:?}");
         }
     }
 }

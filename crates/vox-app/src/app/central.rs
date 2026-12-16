@@ -158,7 +158,19 @@ impl VoxIceApp {
                             ui.add(egui::Slider::new(&mut self.render_spp, 1..=256).text("SPP"));
                         }
                         if ui.button("Re-render").clicked() {
+                            self.pt_accum = None;
+                            self.pt_passes = 0;
                             self.render_tex = None;
+                        }
+                        if self.render_pt {
+                            let label = if self.pt_playing { "Stop PT" } else { "Play PT" };
+                            if ui.button(label).clicked() {
+                                self.pt_playing = !self.pt_playing;
+                                if self.pt_playing && self.pt_passes >= 256 {
+                                    self.pt_accum = None;
+                                    self.pt_passes = 0;
+                                }
+                            }
                         }
                         if ui.button("Snap PNG").clicked() {
                             if let Some(m) = self.doc.models.first().cloned() {
@@ -177,7 +189,7 @@ impl VoxIceApp {
                                         &cam,
                                         256,
                                         256,
-                                        &vox_render::raycast::RenderOpts::default(),
+                                        &vox_render::raycast::RenderOpts { ambient: self.prefs.ambient, ..Default::default() },
                                     );
                                     let p = std::path::PathBuf::from(format!("{}/turntable_{i:02}.png", self.prefs.export_dir));
                                     if let Some(img) = image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone()) {
@@ -226,7 +238,7 @@ impl VoxIceApp {
                         self.pt_passes = 0;
                         self.render_tex = None;
                     }
-                    if self.render_pt && self.pt_passes < 256 {
+                    if self.render_pt && self.pt_playing && self.pt_passes < 256 {
                         if let Some(model) = self.doc.models.first().cloned() {
                             let pass = self.render_current_frame(&model, self.render_size, self.pt_passes as u64);
                             let n = (self.pt_passes + 1) as f32;
@@ -284,7 +296,7 @@ impl VoxIceApp {
                         }
                     }
                     if self.render_pt {
-                        ui.label(format!("progressive PT: {} pass(es) accumulated", self.pt_passes));
+                        ui.label(format!("progressive PT: {} pass(es) accumulated{}", self.pt_passes, if self.pt_playing { " (playing)" } else { "" }));
                     }
                     if let Some(tex) = &self.render_tex {
                         ui.add(egui::Image::new((tex.id(), egui::vec2(512.0, 512.0))));

@@ -161,6 +161,31 @@ impl VoxIceApp {
                 self.apply_transform("Hull", vox_core::transform::hull);
             }
         });
+        // Model resize (M-10): per-axis +/- via the console `size`
+        // command (journaled ReplaceModel), plus shrink-to-content.
+        ui.horizontal_wrapped(|ui| {
+            let midx = self.selection_model;
+            let cur = self.doc.models.get(midx).map(|m| m.size());
+            if let Some(sz) = cur {
+                ui.label(format!("Model size {}x{}x{}", sz[0], sz[1], sz[2]));
+                for axis in 0..3 {
+                    let an = ["X", "Y", "Z"][axis];
+                    if ui.button(format!("{an}-")).clicked() {
+                        let mut ns = sz;
+                        ns[axis] = ns[axis].saturating_sub(1).max(1);
+                        self.exec_console(&format!("size {} {} {}", ns[0], ns[1], ns[2]));
+                    }
+                    if ui.button(format!("{an}+")).clicked() {
+                        let mut ns = sz;
+                        ns[axis] = (ns[axis] + 1).min(256);
+                        self.exec_console(&format!("size {} {} {}", ns[0], ns[1], ns[2]));
+                    }
+                }
+            }
+            if ui.button("Shrink to content").clicked() {
+                self.exec_console("shrink");
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             let midx = self.selection_model;
             let prim = |ui: &mut egui::Ui, app: &mut Self, label: &str, kind: &str| {
@@ -278,7 +303,7 @@ impl VoxIceApp {
             });
         }
         ui.separator();
-        ui.heading("Voxel Shader (XS)");
+        ui.heading(self.tr("Voxel Shader (XS)"));
         ui.add(egui::TextEdit::singleline(&mut self.xs_path).desired_width(200.0));
         if ui.button("Execute Shader").clicked() {
             self.execute_xs();

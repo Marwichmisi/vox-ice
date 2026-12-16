@@ -33,7 +33,10 @@ impl VoxIceApp {
                 &cam,
                 size,
                 size,
-                &vox_render::raycast::RenderOpts::default(),
+                &vox_render::raycast::RenderOpts {
+                    ambient: self.prefs.ambient,
+                    ..Default::default()
+                },
             ),
             RenderShape::Lego => {
                 let opts = vox_render::raycast::RenderOpts {
@@ -64,7 +67,10 @@ impl VoxIceApp {
                 &cam,
                 size,
                 size,
-                &vox_render::raycast::RenderOpts::default(),
+                &vox_render::raycast::RenderOpts {
+                    ambient: self.prefs.ambient,
+                    ..Default::default()
+                },
                 vox_render::sdf::SdfShape::Sphere,
             ),
             RenderShape::Cylinder => vox_render::sdf::render_sdf(
@@ -73,7 +79,10 @@ impl VoxIceApp {
                 &cam,
                 size,
                 size,
-                &vox_render::raycast::RenderOpts::default(),
+                &vox_render::raycast::RenderOpts {
+                    ambient: self.prefs.ambient,
+                    ..Default::default()
+                },
                 vox_render::sdf::SdfShape::Cylinder,
             ),
         }

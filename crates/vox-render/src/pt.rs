@@ -472,4 +472,80 @@ mod tests {
         // Transmitted warm emit light should dominate the centre pixel.
         assert!(centre[0] > 120, "glass transmission too dark: {centre:?}");
     }
+
+    #[test]
+    fn scatter_media_dims_emit_behind_it() {
+        // A `_media` wall (sigma high) between camera and an emissive
+        // voxel must attenuate/scatter the centre pixel relative to
+        // the same scene without the wall, deterministically.
+        let scene = |with_media: bool| {
+            let mut doc = Document::default();
+            let mut m = Model::new([8, 8, 8]).unwrap();
+            for z in 0..8 {
+                for y in 0..8 {
+                    for x in 0..8 {
+                        m.set(x, y, z, 3).unwrap();
+                    }
+                }
+            }
+            // Front wall at z=0 (camera side), emissive slab behind.
+            if with_media {
+                for y in 0..8 {
+                    for x in 0..8 {
+                        m.set(x, y, 0, 5).unwrap();
+                        m.set(x, y, 1, 5).unwrap();
+                    }
+                }
+                doc.materials[4].props = vec![
+                    ("_type".into(), "_media".into()),
+                    ("_sigma".into(), "2.5".into()),
+                    ("_g".into(), "0.2".into()),
+                ];
+            }
+            for y in 0..8 {
+                for x in 0..8 {
+                    m.set(x, y, 4, 9).unwrap();
+                }
+            }
+            doc.models.push(m);
+            doc.palette.set(3, Rgba::new(200, 120, 60, 255));
+            doc.palette.set(5, Rgba::new(220, 220, 220, 255));
+            doc.palette.set(9, Rgba::new(255, 180, 60, 255));
+            doc.materials[8].props = vec![
+                ("_type".into(), "_emit".into()),
+                ("_emit".into(), "3.0".into()),
+                ("_flux".into(), "1.0".into()),
+            ];
+            let cam = Camera {
+                eye: [4.5, 4.5, -6.0],
+                target: [4.5, 4.5, 4.0],
+                fov_degrees: 50.0,
+                orthographic_scale: None,
+            };
+            let opts = PtOpts {
+                spp: 16,
+                bounces: 8,
+                ..Default::default()
+            };
+            render_path(
+                &doc.models[0],
+                &doc.palette,
+                &doc.materials,
+                &cam,
+                32,
+                32,
+                &opts,
+            )
+        };
+        let plain = scene(false);
+        let veiled = scene(true);
+        assert_eq!(plain, scene(false), "scatter scene must be deterministic");
+        let centre = |f: &Frame| f.rgba.chunks(4).nth(16 * 32 + 16).unwrap()[0] as u32;
+        assert!(
+            centre(&veiled) < centre(&plain),
+            "media wall should dim the emit behind it: {} vs {}",
+            centre(&veiled),
+            centre(&plain)
+        );
+    }
 }

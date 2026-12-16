@@ -17,6 +17,12 @@ pub struct Prefs {
     pub ui_scale: f32,
     /// i18n dictionary path (`"key"="value"` lines, reference format).
     pub dict_path: String,
+    /// Merge coplanar faces on OBJ/PLY mesh export (io option).
+    pub merge_faces: bool,
+    /// Ambient light level for the realtime raycaster (0..=1).
+    pub ambient: f32,
+    /// Render framebuffer cap in pixels per side (reference buffer pref).
+    pub render_buffer: u32,
 }
 
 impl Default for Prefs {
@@ -26,6 +32,9 @@ impl Default for Prefs {
             export_dir: "export".into(),
             ui_scale: 1.0,
             dict_path: "config/dict.txt".into(),
+            merge_faces: false,
+            ambient: 0.35,
+            render_buffer: 2048,
         }
     }
 }

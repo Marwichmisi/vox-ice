@@ -1,0 +1,17 @@
+# Vox Ice UI dictionary (reference dict.txt format: "key"="value" per line).
+# Missing or empty values fall back to the key itself (reference semantics).
+# Ship your own copy next to the executable or point Preferences > dict path
+# at it; the app also looks for ./config/dict.txt at startup.
+"Open"="Open"
+"Save"="Save"
+"New"="New"
+"Undo"="Undo"
+"Redo"="Redo"
+"Palette"="Palette"
+"Material"="Material"
+"Camera"="Camera"
+"Scene"="Scene"
+"Brush"="Brush"
+"Transform"="Transform"
+"Preferences"="Preferences"
+"Voxel Shader (XS)"="Voxel Shader (XS)"

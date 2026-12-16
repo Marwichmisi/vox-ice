@@ -25,9 +25,23 @@ enum Cmd {
     /// Convert between .vox and .ice (by extension).
     Convert { input: PathBuf, output: PathBuf },
     /// Export OBJ (+MTL+palette PNG) next to `prefix` (e.g. `out/model`).
-    ExportObj { input: PathBuf, prefix: PathBuf },
+    ExportObj {
+        input: PathBuf,
+        prefix: PathBuf,
+        /// Merge coplanar adjacent faces (reference io merge option)
+        #[arg(long)]
+        merge_faces: bool,
+        /// Y-up (XZ-Y) axis mapping (default on in library opts)
+        #[arg(long)]
+        z_up: bool,
+    },
     /// Export ASCII PLY (voxel cubes with palette vertex colors).
-    ExportPly { input: PathBuf, output: PathBuf },
+    ExportPly {
+        input: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        merge_faces: bool,
+    },
     /// Export the document palette as a 256x1 PNG.
     ExportPalette { input: PathBuf, output: PathBuf },
     /// Replace the document palette from a 256x1 PNG; writes .vox/.ice.
@@ -239,7 +253,12 @@ fn main() -> Result<()> {
                 out_bytes.len()
             );
         }
-        Cmd::ExportObj { input, prefix } => {
+        Cmd::ExportObj {
+            input,
+            prefix,
+            merge_faces,
+            z_up,
+        } => {
             let (ice, _) = load(&input)?;
             let name = prefix
                 .file_name()
@@ -248,7 +267,11 @@ fn main() -> Result<()> {
             let (obj, mtl) = vox_formats::mesh::export_obj(
                 &ice.document,
                 &name,
-                &vox_formats::mesh::MeshOptions::default(),
+                &vox_formats::mesh::MeshOptions {
+                    merge_faces,
+                    y_up: !z_up,
+                    ..Default::default()
+                },
             );
             let png = vox_formats::palette_png::palette_to_png(&ice.document.palette)
                 .context("encoding palette PNG")?;
@@ -257,11 +280,18 @@ fn main() -> Result<()> {
             std::fs::write(prefix.with_extension("png"), png).context("writing palette .png")?;
             println!("exported {}.obj/.mtl/.png", prefix.display());
         }
-        Cmd::ExportPly { input, output } => {
+        Cmd::ExportPly {
+            input,
+            output,
+            merge_faces,
+        } => {
             let (ice, _) = load(&input)?;
             let ply = vox_formats::mesh::export_ply(
                 &ice.document,
-                &vox_formats::mesh::MeshOptions::default(),
+                &vox_formats::mesh::MeshOptions {
+                    merge_faces,
+                    ..Default::default()
+                },
             );
             std::fs::write(&output, ply)
                 .with_context(|| format!("writing {}", output.display()))?;

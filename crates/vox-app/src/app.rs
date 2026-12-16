@@ -238,6 +238,7 @@ pub struct VoxIceApp {
     render_spp: u32,
     pt_accum: Option<Vec<[f32; 3]>>,
     pt_passes: u32,
+    pt_playing: bool,
     pt_key: Option<(u64, u8, u32)>,
     last_saved_revision: u64,
     last_autosave: Option<std::time::Instant>,
@@ -330,11 +331,19 @@ impl Default for VoxIceApp {
             render_spp: 16,
             pt_accum: None,
             pt_passes: 0,
+            pt_playing: false,
             pt_key: None,
             last_saved_revision: 0,
             last_autosave: None,
         };
         app.dict = prefs::load_dict(&app.prefs.dict_path.clone());
+        if app.dict.is_empty() {
+            // Fall back to a dict.txt shipped next to the user config.
+            if let Some(dir) = prefs::config_path().parent() {
+                let candidate = dir.join("dict.txt");
+                app.dict = prefs::load_dict(&candidate.to_string_lossy());
+            }
+        }
         // Convenience for screenshots/packaging demos: VOX_ICE_OPEN=/path/to/file.vox
         if let Ok(p) = std::env::var("VOX_ICE_OPEN") {
             app.load_from(std::path::Path::new(&p));

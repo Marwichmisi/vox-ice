@@ -566,7 +566,7 @@ impl VoxIceApp {
 
     fn console_export(&mut self, fmt: Option<&str>) {
         let Some(fmt) = fmt else {
-            self.status = "o needs a format (obj|ply|mc|xraw|slab|qb|vox|ice)".into();
+            self.status = "o needs a format (obj|obj-sel|ply|mc|xraw|slab|qb|vox|ice)".into();
             return;
         };
         let model = self.doc.models.first().cloned();
@@ -587,6 +587,7 @@ impl VoxIceApp {
                     "model",
                     &vox_formats::mesh::MeshOptions {
                         scale: self.prefs.mesh_scale,
+                        merge_faces: self.prefs.merge_faces,
                         ..Default::default()
                     },
                 );
@@ -594,11 +595,35 @@ impl VoxIceApp {
                 std::fs::write(base.with_extension("mtl"), mtl).map_err(|e| e.to_string())?;
                 Ok("export/model.obj (+mtl)".into())
             }
+            "obj-sel" => {
+                // Selection-only OBJ: restrict the active model to the
+                // current voxel selection, then export normally.
+                if self.selection.is_empty() {
+                    return Err("obj-sel: empty selection".into());
+                }
+                let mut subdoc = self.doc.clone();
+                let midx = self.selection_model.min(subdoc.models.len() - 1);
+                subdoc.models[midx] = vox_formats::mesh::selection_model(&model, &self.selection);
+                subdoc.raw_chunks.clear();
+                let (obj, mtl) = vox_formats::mesh::export_obj(
+                    &subdoc,
+                    "model",
+                    &vox_formats::mesh::MeshOptions {
+                        scale: self.prefs.mesh_scale,
+                        merge_faces: self.prefs.merge_faces,
+                        ..Default::default()
+                    },
+                );
+                std::fs::write(base.with_extension("obj"), obj).map_err(|e| e.to_string())?;
+                std::fs::write(base.with_extension("mtl"), mtl).map_err(|e| e.to_string())?;
+                Ok("export/model.obj (selection)".into())
+            }
             "ply" => {
                 let ply = vox_formats::mesh::export_ply(
                     &self.doc,
                     &vox_formats::mesh::MeshOptions {
                         scale: self.prefs.mesh_scale,
+                        merge_faces: self.prefs.merge_faces,
                         ..Default::default()
                     },
                 );

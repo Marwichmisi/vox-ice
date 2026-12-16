@@ -352,8 +352,13 @@ impl VoxIceApp {
         });
         ui.separator();
         ui.separator();
-        ui.heading("Preferences");
+        ui.heading(self.tr("Preferences"));
         ui.add(egui::Slider::new(&mut self.prefs.mesh_scale, 0.01..=1.0).text("Mesh export scale"));
+        ui.checkbox(&mut self.prefs.merge_faces, "Merge faces (obj/ply)");
+        ui.add(egui::Slider::new(&mut self.prefs.ambient, 0.0..=1.0).text("Ambient"));
+        ui.add(
+            egui::Slider::new(&mut self.prefs.render_buffer, 256..=8192).text("Render buffer px"),
+        );
         let mut zoom = self.prefs.ui_scale;
         if ui
             .add(egui::Slider::new(&mut zoom, 0.5..=2.0).text("UI scale"))
