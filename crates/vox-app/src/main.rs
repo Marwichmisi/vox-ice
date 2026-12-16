@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 //! Vox Ice desktop application entry point.
 //!
 //! Composition root: eframe window (wgpu renderer per ADR-0001) hosting

@@ -37,6 +37,24 @@ fn fixtures_parse_and_round_trip() {
             assert_eq!(a, b, "model mismatch on {}", path.display());
         }
         assert_eq!(again.document.palette, report.document.palette);
+        assert_eq!(
+            again.document.materials,
+            report.document.materials,
+            "materials drift on {}",
+            path.display()
+        );
+        assert_eq!(
+            again.document.raw_chunks.len(),
+            report.document.raw_chunks.len(),
+            "raw chunk count drift on {}",
+            path.display()
+        );
+        assert_eq!(
+            again.document.notes,
+            report.document.notes,
+            "notes drift on {}",
+            path.display()
+        );
         checked += 1;
         eprintln!(
             "ok {} ({} voxels, {} warnings)",

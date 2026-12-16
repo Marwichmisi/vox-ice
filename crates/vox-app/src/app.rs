@@ -105,6 +105,8 @@ pub struct VoxIceApp {
     render_tex: Option<egui::TextureHandle>,
     render_size: u32,
     render_shape: RenderShape,
+    render_pt: bool,
+    render_spp: u32,
     last_saved_revision: u64,
     last_autosave: Option<std::time::Instant>,
 }
@@ -177,6 +179,8 @@ impl Default for VoxIceApp {
             render_tex: None,
             render_size: 512,
             render_shape: RenderShape::Cube,
+            render_pt: false,
+            render_spp: 16,
             last_saved_revision: 0,
             last_autosave: None,
         };
@@ -664,6 +668,21 @@ impl VoxIceApp {
 
     fn render_current_frame(&self, model: &Model, size: u32) -> vox_render::Frame {
         let cam = vox_render::raycast::frame_camera(model, 45.0, 35.0, 50.0);
+        if self.render_pt {
+            let opts = vox_render::PtOpts {
+                spp: self.render_spp,
+                ..Default::default()
+            };
+            return vox_render::render_path(
+                model,
+                &self.doc.palette,
+                &self.doc.materials,
+                &cam,
+                size,
+                size,
+                &opts,
+            );
+        }
         match self.render_shape {
             RenderShape::Cube => vox_render::render_model(
                 model,
@@ -2289,6 +2308,12 @@ impl eframe::App for VoxIceApp {
                         ui.selectable_value(&mut self.render_shape, RenderShape::Sphere, "Sphere");
                         ui.selectable_value(&mut self.render_shape, RenderShape::Cylinder, "Cylinder");
                         ui.add(egui::Slider::new(&mut self.render_size, 64..=1024).text("Size"));
+                        if ui.checkbox(&mut self.render_pt, "Path Trace").changed() {
+                            self.render_tex = None;
+                        }
+                        if self.render_pt {
+                            ui.add(egui::Slider::new(&mut self.render_spp, 1..=256).text("SPP"));
+                        }
                         if ui.button("Re-render").clicked() {
                             self.render_tex = None;
                         }

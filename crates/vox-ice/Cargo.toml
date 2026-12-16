@@ -8,3 +8,6 @@ description = "Vox Ice native .ice container format (versioned, checksummed)."
 [dependencies]
 vox-core = { path = "../vox-core" }
 thiserror.workspace = true
+
+[dev-dependencies]
+vox-formats = { path = "../vox-formats" }
