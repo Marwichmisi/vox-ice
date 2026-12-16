@@ -175,7 +175,7 @@ impl Layer {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SceneGraph {
     pub nodes: Vec<Node>,
     pub layers: Vec<Layer>,

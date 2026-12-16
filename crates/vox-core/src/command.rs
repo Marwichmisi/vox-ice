@@ -29,6 +29,11 @@ pub enum Command {
         size: [u32; 3],
         voxels: Vec<VoxelEdit>,
     },
+    /// Append a new empty model of `size` (world-editor "New Object").
+    AddModel { size: [u32; 3] },
+    /// Replace the typed scene graph (nodes + layers); raw chunks are
+    /// rebuilt from it, non-scene chunks preserved.
+    ReplaceScene { graph: crate::scene::SceneGraph },
     /// Fill the inclusive axis-aligned box `min..=max` with `index`
     /// (0 = erase the box).
     FillBox {
@@ -63,6 +68,8 @@ pub enum ApplyError {
     InvertedBox { min: [u8; 3], max: [u8; 3] },
     #[error("ReplaceIndex source index must be != 0 (0 is empty)")]
     ReplaceFromEmpty,
+    #[error("duplicate scene node id {0}")]
+    DuplicateNodeId(i32),
     #[error(transparent)]
     Model(#[from] ModelError),
 }
@@ -77,6 +84,10 @@ pub struct JournalEntry {
     /// Whole-model before-image for `ReplaceModel` (bounded by the
     /// 256^3 canvas cap enforced at apply time).
     model_before: Option<(usize, crate::Model)>,
+    /// Raw-chunk before-image for `ReplaceScene`.
+    scene_before: Option<Vec<crate::RawChunk>>,
+    /// Model index appended by `AddModel` (undo removes it).
+    added_model: Option<usize>,
     pub revision_before: u64,
 }
 
@@ -125,6 +136,18 @@ impl Journal {
 }
 
 fn revert(doc: &mut Document, entry: &JournalEntry) {
+    if let Some(raw) = &entry.scene_before {
+        doc.raw_chunks = raw.clone();
+        doc.revision = entry.revision_before;
+        return;
+    }
+    if let Some(idx) = entry.added_model {
+        if idx < doc.models.len() {
+            doc.models.remove(idx);
+        }
+        doc.revision = entry.revision_before;
+        return;
+    }
     if let Some((idx, old)) = &entry.model_before {
         if let Some(slot) = doc.models.get_mut(*idx) {
             *slot = old.clone();
@@ -158,6 +181,8 @@ pub fn apply(
         voxel_before: Vec::new(),
         palette_before: None,
         model_before: None,
+        scene_before: None,
+        added_model: None,
         revision_before: doc.revision,
     };
     match command {
@@ -192,6 +217,19 @@ pub fn apply(
                 fresh.set(v.x as u32, v.y as u32, v.z as u32, v.index)?;
             }
             entry.model_before = Some((*model, old));
+        }
+        Command::AddModel { size } => {
+            let _ = crate::Model::new(*size)?;
+            entry.added_model = Some(doc.models.len());
+        }
+        Command::ReplaceScene { graph } => {
+            let mut seen = std::collections::HashSet::new();
+            for n in &graph.nodes {
+                if !seen.insert(n.id()) {
+                    return Err(ApplyError::DuplicateNodeId(n.id()));
+                }
+            }
+            entry.scene_before = Some(doc.raw_chunks.clone());
         }
         Command::SetPalette { index, .. } => {
             let c = doc.palette.get(*index);
@@ -286,6 +324,16 @@ fn apply_inner(doc: &mut Document, command: &Command) -> Result<usize, ApplyErro
             }
             let changed = if fresh == *slot { 0 } else { 1 };
             *slot = fresh;
+            Ok(changed)
+        }
+        Command::AddModel { size } => {
+            doc.models.push(crate::Model::new(*size)?);
+            Ok(1)
+        }
+        Command::ReplaceScene { graph } => {
+            let rebuilt = crate::world::with_scene_chunks(doc.raw_chunks.clone(), graph);
+            let changed = if rebuilt == doc.raw_chunks { 0 } else { 1 };
+            doc.raw_chunks = rebuilt;
             Ok(changed)
         }
         Command::SetPalette { index, rgba } => {
@@ -422,5 +470,41 @@ mod tests {
         assert_eq!(doc.voxel_total(), 0);
         assert!(j.undo(&mut doc));
         assert_eq!(doc.voxel_total(), 8);
+    }
+
+    #[test]
+    fn add_model_and_replace_scene_undo() {
+        let mut doc = Document::default();
+        let mut j = Journal::default();
+        assert_eq!(
+            apply(&mut doc, &mut j, &Command::AddModel { size: [4, 4, 4] }).unwrap(),
+            1
+        );
+        assert_eq!(doc.models.len(), 1);
+        let mut graph = crate::world::pack_animation(1, [0, 0, 0]);
+        graph.nodes.clear();
+        crate::world::add_object(&mut graph, 0, 0, [3, 0, 0]);
+        assert_eq!(
+            apply(
+                &mut doc,
+                &mut j,
+                &Command::ReplaceScene {
+                    graph: graph.clone()
+                }
+            )
+            .unwrap(),
+            1
+        );
+        let parsed = crate::scene::parse_scene(&doc.raw_chunks).unwrap();
+        assert_eq!(parsed.nodes.len(), 2);
+        assert!(j.undo(&mut doc));
+        assert!(doc
+            .raw_chunks
+            .iter()
+            .all(|c| !crate::world::is_scene_chunk(&c.id)));
+        assert!(j.redo(&mut doc));
+        assert!(j.undo(&mut doc));
+        assert!(j.undo(&mut doc));
+        assert_eq!(doc.models.len(), 0);
     }
 }

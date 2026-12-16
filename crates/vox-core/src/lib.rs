@@ -13,6 +13,7 @@ pub mod ops;
 pub mod palette;
 pub mod scene;
 pub mod transform;
+pub mod world;
 pub mod xs;
 
 pub use command::{apply, Command, Journal, VoxelEdit};

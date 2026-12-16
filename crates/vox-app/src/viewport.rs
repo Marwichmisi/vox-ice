@@ -60,9 +60,7 @@ fn norm(v: [f32; 3]) -> [f32; 3] {
     }
 }
 
-pub fn basis(cam: &OrbitCamera, model: &Model, rect: Rect) -> ViewBasis {
-    let s = model.size();
-    let center = [s[0] as f32 / 2.0, s[1] as f32 / 2.0, s[2] as f32 / 2.0];
+fn basis_for(cam: &OrbitCamera, rect: Rect, center: [f32; 3], max_dim: f32) -> ViewBasis {
     let target = [
         center[0] + cam.target_offset[0],
         center[1] + cam.target_offset[1],
@@ -71,7 +69,6 @@ pub fn basis(cam: &OrbitCamera, model: &Model, rect: Rect) -> ViewBasis {
     let az = cam.azimuth_deg.to_radians();
     let el = cam.elevation_deg.to_radians();
     let eye_dir = [el.cos() * az.cos(), el.cos() * az.sin(), el.sin()];
-    let max_dim = s.iter().copied().max().unwrap_or(1) as f32;
     let dist = max_dim * 2.2 / cam.zoom.max(0.05);
     let eye = [
         target[0] + eye_dir[0] * dist,
@@ -95,6 +92,119 @@ pub fn basis(cam: &OrbitCamera, model: &Model, rect: Rect) -> ViewBasis {
         up,
         forward,
         scale,
+    }
+}
+
+pub fn basis(cam: &OrbitCamera, model: &Model, rect: Rect) -> ViewBasis {
+    let s = model.size();
+    let center = [s[0] as f32 / 2.0, s[1] as f32 / 2.0, s[2] as f32 / 2.0];
+    let max_dim = s.iter().copied().max().unwrap_or(1) as f32;
+    basis_for(cam, rect, center, max_dim)
+}
+
+/// Scene-aware basis: frames the union bounding box of every shape
+/// model placed by its parent transform (rotation + translation).
+pub fn scene_basis(
+    cam: &OrbitCamera,
+    rect: Rect,
+    doc: &vox_core::Document,
+    graph: &vox_core::scene::SceneGraph,
+) -> ViewBasis {
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    let mut any = false;
+    for n in &graph.nodes {
+        let vox_core::scene::Node::Shape { models, .. } = n else {
+            continue;
+        };
+        let Some(&(mid, _)) = models.first() else {
+            continue;
+        };
+        let Some(model) = doc.models.get(mid as usize) else {
+            continue;
+        };
+        // Parent transform (direct) if any.
+        let mut rot = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        let mut trans = [0f32; 3];
+        for m in &graph.nodes {
+            if let vox_core::scene::Node::Transform {
+                child_id, frames, ..
+            } = m
+            {
+                if *child_id == n.id() {
+                    if let Some(f) = frames.first() {
+                        rot = f.rotation;
+                        trans = [
+                            f.translation[0] as f32,
+                            f.translation[1] as f32,
+                            f.translation[2] as f32,
+                        ];
+                    }
+                }
+            }
+        }
+        let s = model.size();
+        for corner in [[0.0, 0.0, 0.0], [s[0] as f32, s[1] as f32, s[2] as f32]] {
+            let p = [
+                rot[0][0] as f32 * corner[0]
+                    + rot[0][1] as f32 * corner[1]
+                    + rot[0][2] as f32 * corner[2]
+                    + trans[0],
+                rot[1][0] as f32 * corner[0]
+                    + rot[1][1] as f32 * corner[1]
+                    + rot[1][2] as f32 * corner[2]
+                    + trans[1],
+                rot[2][0] as f32 * corner[0]
+                    + rot[2][1] as f32 * corner[1]
+                    + rot[2][2] as f32 * corner[2]
+                    + trans[2],
+            ];
+            any = true;
+            for a in 0..3 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a]);
+            }
+        }
+        // Rotations permute axes: also consider all 8 corners for correctness.
+        for mask in 0..8u32 {
+            let corner = [
+                if mask & 1 != 0 { s[0] as f32 } else { 0.0 },
+                if mask & 2 != 0 { s[1] as f32 } else { 0.0 },
+                if mask & 4 != 0 { s[2] as f32 } else { 0.0 },
+            ];
+            let p = [
+                rot[0][0] as f32 * corner[0]
+                    + rot[0][1] as f32 * corner[1]
+                    + rot[0][2] as f32 * corner[2]
+                    + trans[0],
+                rot[1][0] as f32 * corner[0]
+                    + rot[1][1] as f32 * corner[1]
+                    + rot[1][2] as f32 * corner[2]
+                    + trans[1],
+                rot[2][0] as f32 * corner[0]
+                    + rot[2][1] as f32 * corner[1]
+                    + rot[2][2] as f32 * corner[2]
+                    + trans[2],
+            ];
+            for a in 0..3 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a]);
+            }
+        }
+    }
+    if any {
+        let center = [
+            (lo[0] + hi[0]) / 2.0,
+            (lo[1] + hi[1]) / 2.0,
+            (lo[2] + hi[2]) / 2.0,
+        ];
+        let max_dim = (hi[0] - lo[0])
+            .max(hi[1] - lo[1])
+            .max(hi[2] - lo[2])
+            .max(1.0);
+        basis_for(cam, rect, center, max_dim)
+    } else {
+        basis_for(cam, rect, [0.0; 3], 1.0)
     }
 }
 
@@ -138,12 +248,34 @@ fn neighbor(model: &Model, x: i32, y: i32, z: i32) -> u8 {
     model.get(x as u32, y as u32, z as u32).unwrap_or(0)
 }
 
-/// Paint the model faces into `rect` with the painter's algorithm.
-/// Returns nothing; drawing happens through `ui.painter()`.
-pub fn paint_model(ui: &egui::Ui, rect: Rect, model: &Model, palette: &Palette, cam: &OrbitCamera) {
-    let b = basis(cam, model, rect);
+type Face = (f32, [Pos2; 4], Color32);
+
+fn collect_faces(
+    model: &Model,
+    palette: &Palette,
+    b: &ViewBasis,
+    rect: Rect,
+    rot: &[[i32; 3]; 3],
+    trans: [i32; 3],
+    out: &mut Vec<Face>,
+) {
     let light = norm([-0.45, -0.35, 0.82]);
-    let mut faces: Vec<(f32, [Pos2; 4], Color32)> = Vec::new();
+    let apply = |p: [f32; 3]| -> [f32; 3] {
+        [
+            rot[0][0] as f32 * p[0]
+                + rot[0][1] as f32 * p[1]
+                + rot[0][2] as f32 * p[2]
+                + trans[0] as f32,
+            rot[1][0] as f32 * p[0]
+                + rot[1][1] as f32 * p[1]
+                + rot[1][2] as f32 * p[2]
+                + trans[1] as f32,
+            rot[2][0] as f32 * p[0]
+                + rot[2][1] as f32 * p[1]
+                + rot[2][2] as f32 * p[2]
+                + trans[2] as f32,
+        ]
+    };
     for v in model.voxels() {
         let (x, y, z) = (v.x as i32, v.y as i32, v.z as i32);
         let base = palette.get(v.index);
@@ -151,28 +283,30 @@ pub fn paint_model(ui: &egui::Ui, rect: Rect, model: &Model, palette: &Palette, 
             if neighbor(model, x + delta[0], y + delta[1], z + delta[2]) != 0 {
                 continue;
             }
-            let ndl = (delta[0] as f32 * light[0]
-                + delta[1] as f32 * light[1]
-                + delta[2] as f32 * light[2])
-                .max(0.0);
+            let n_world = apply([delta[0] as f32, delta[1] as f32, delta[2] as f32]);
+            let n_off = sub(n_world, apply([0.0; 3]));
+            let ndl = dot(norm(n_off), light).max(0.0);
             let f = 0.32 + 0.68 * ndl;
             let shade = |c: u8| (c as f32 * f).round().clamp(0.0, 255.0) as u8;
             let color = Color32::from_rgb(shade(base.r), shade(base.g), shade(base.b));
             let mut pts = [Pos2::ZERO; 4];
             let mut depth = 0.0f32;
             for (i, c) in corners.iter().enumerate() {
-                let p = [
+                let p = apply([
                     x as f32 + c[0] as f32,
                     y as f32 + c[1] as f32,
                     z as f32 + c[2] as f32,
-                ];
-                let (pos, d) = project(&b, rect, p);
+                ]);
+                let (pos, d) = project(b, rect, p);
                 pts[i] = pos;
                 depth += d;
             }
-            faces.push((depth / 4.0, pts, color));
+            out.push((depth / 4.0, pts, color));
         }
     }
+}
+
+fn draw_faces(ui: &egui::Ui, rect: Rect, mut faces: Vec<Face>) {
     faces.sort_by(|a, b2| b2.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     let painter = ui.painter_at(rect);
     for (_, pts, color) in faces {
@@ -182,4 +316,74 @@ pub fn paint_model(ui: &egui::Ui, rect: Rect, model: &Model, palette: &Palette, 
             Stroke::NONE,
         ));
     }
+}
+
+/// Paint one model (identity transform) into `rect`.
+pub fn paint_model(ui: &egui::Ui, rect: Rect, model: &Model, palette: &Palette, cam: &OrbitCamera) {
+    let b = basis(cam, model, rect);
+    let mut faces = Vec::new();
+    collect_faces(
+        model,
+        palette,
+        &b,
+        rect,
+        &[[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+        [0; 3],
+        &mut faces,
+    );
+    draw_faces(ui, rect, faces);
+}
+
+/// Paint every shape in the document's scene graph at its frame-0
+/// transform. Falls back to the first model when there is no scene.
+/// Animation shapes (multiple `_f` entries) paint their first entry.
+pub fn paint_scene(ui: &egui::Ui, rect: Rect, doc: &vox_core::Document, cam: &OrbitCamera) {
+    let Some(first) = doc.models.first() else {
+        return;
+    };
+    let Ok(graph) = vox_core::scene::parse_scene(&doc.raw_chunks) else {
+        paint_model(ui, rect, first, &doc.palette, cam);
+        return;
+    };
+    if graph.nodes.is_empty() {
+        paint_model(ui, rect, first, &doc.palette, cam);
+        return;
+    }
+    let b = scene_basis(cam, rect, doc, &graph);
+    // child node id -> (rotation, translation) of its parent transform.
+    let mut by_child: std::collections::HashMap<i32, ([[i32; 3]; 3], [i32; 3])> =
+        std::collections::HashMap::new();
+    for n in &graph.nodes {
+        if let vox_core::scene::Node::Transform {
+            child_id, frames, ..
+        } = n
+        {
+            let f = frames.first();
+            by_child.insert(
+                *child_id,
+                (
+                    f.map(|f| f.rotation)
+                        .unwrap_or([[1, 0, 0], [0, 1, 0], [0, 0, 1]]),
+                    f.map(|f| f.translation).unwrap_or([0; 3]),
+                ),
+            );
+        }
+    }
+    let mut faces = Vec::new();
+    for n in &graph.nodes {
+        if let vox_core::scene::Node::Shape { id, models, .. } = n {
+            let Some(&(mid, _)) = models.first() else {
+                continue;
+            };
+            let Some(model) = doc.models.get(mid as usize) else {
+                continue;
+            };
+            let (rot, trans) = by_child
+                .get(id)
+                .copied()
+                .unwrap_or(([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0; 3]));
+            collect_faces(model, &doc.palette, &b, rect, &rot, trans, &mut faces);
+        }
+    }
+    draw_faces(ui, rect, faces);
 }

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use egui::{Color32, PointerButton, Sense};
 use vox_core::{Command, Document, Journal, Model, Rgba, VoxelEdit};
 
-use crate::viewport::{basis, paint_model, ray_for_pointer, OrbitCamera};
+use crate::viewport::{basis, paint_scene, ray_for_pointer, OrbitCamera};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
@@ -35,6 +35,7 @@ pub struct VoxIceApp {
     camera: OrbitCamera,
     status: String,
     xs_path: String,
+    selected_node: Option<i32>,
     render_tex: Option<egui::TextureHandle>,
     render_size: u32,
 }
@@ -68,6 +69,7 @@ impl Default for VoxIceApp {
                 "New 32^3 document. Right-drag orbits, wheel zooms, WASDQE pans. Left-click edits."
                     .into(),
             xs_path: "assets/shaders/sphere.ice-xs".into(),
+            selected_node: None,
             render_tex: None,
             render_size: 512,
         };
@@ -210,6 +212,45 @@ impl VoxIceApp {
             Ok(out) => self.apply_replace_model(out, "XS shader"),
             Err(e) => self.status = format!("XS refused: {e}"),
         }
+    }
+
+    fn apply_scene_op(
+        &mut self,
+        label: &str,
+        f: impl FnOnce(&mut vox_core::scene::SceneGraph) -> bool,
+    ) {
+        let mut graph = match vox_core::scene::parse_scene(&self.doc.raw_chunks) {
+            Ok(g) => g,
+            Err(e) => {
+                self.status = format!("scene parse failed: {e}");
+                return;
+            }
+        };
+        if !f(&mut graph) {
+            self.status = format!("{label} refused");
+            return;
+        }
+        let cmd = Command::ReplaceScene { graph };
+        match vox_core::apply(&mut self.doc, &mut self.journal, &cmd) {
+            Ok(_) => {
+                self.status = format!("{label} applied (revision {})", self.doc.revision);
+                self.render_tex = None;
+            }
+            Err(e) => self.status = format!("{label} refused: {e}"),
+        }
+    }
+
+    fn new_object(&mut self) {
+        let add = Command::AddModel { size: [16, 16, 16] };
+        if let Err(e) = vox_core::apply(&mut self.doc, &mut self.journal, &add) {
+            self.status = format!("new object refused: {e}");
+            return;
+        }
+        let model_id = (self.doc.models.len() - 1) as i32;
+        self.apply_scene_op("New Object", |g| {
+            let tid = vox_core::world::add_object(g, model_id, 0, [8, 8, 8]);
+            tid >= 0
+        });
     }
 
     fn apply_edit(&mut self, model: usize, edits: Vec<VoxelEdit>) {
@@ -452,6 +493,92 @@ impl eframe::App for VoxIceApp {
                     self.execute_xs();
                 }
                 ui.separator();
+                ui.heading("Scene");
+                match vox_core::scene::parse_scene(&self.doc.raw_chunks) {
+                    Ok(graph) => {
+                        egui::ScrollArea::vertical()
+                            .max_height(150.0)
+                            .show(ui, |ui| {
+                                for n in &graph.nodes {
+                                    let (kind, label) = match n {
+                                        vox_core::scene::Node::Transform { id, .. } => {
+                                            ("T", format!("transform {id}"))
+                                        }
+                                        vox_core::scene::Node::Group { id, .. } => {
+                                            ("G", format!("group {id}"))
+                                        }
+                                        vox_core::scene::Node::Shape { id, models, .. } => (
+                                            "S",
+                                            format!(
+                                                "shape {id} (model {})",
+                                                models.first().map(|m| m.0).unwrap_or(-1)
+                                            ),
+                                        ),
+                                    };
+                                    let name =
+                                        n.name().map(|s| format!(" {s}")).unwrap_or_default();
+                                    if ui
+                                        .selectable_label(
+                                            self.selected_node == Some(n.id()),
+                                            format!("[{kind}] {label}{name}"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.selected_node = Some(n.id());
+                                    }
+                                }
+                            });
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("New Object").clicked() {
+                                self.new_object();
+                            }
+                            if ui.button("Delete").clicked() {
+                                if let Some(id) = self.selected_node {
+                                    let child = match graph.node(id) {
+                                        Some(vox_core::scene::Node::Transform {
+                                            child_id, ..
+                                        }) => Some(*child_id),
+                                        _ => None,
+                                    };
+                                    self.apply_scene_op("Delete node", |g| {
+                                        let mut ids = vec![id];
+                                        if let Some(c) = child {
+                                            ids.push(c);
+                                        }
+                                        vox_core::world::delete_nodes(g, &ids);
+                                        true
+                                    });
+                                    self.selected_node = None;
+                                }
+                            }
+                            if ui.button("Move +X").clicked() {
+                                if let Some(id) = self.selected_node {
+                                    self.apply_scene_op("Move +X", |g| {
+                                        vox_core::world::move_transform(g, id, [1, 0, 0])
+                                    });
+                                }
+                            }
+                            if ui.button("Move +Z").clicked() {
+                                if let Some(id) = self.selected_node {
+                                    self.apply_scene_op("Move +Z", |g| {
+                                        vox_core::world::move_transform(g, id, [0, 0, 1])
+                                    });
+                                }
+                            }
+                            if ui.button("Rotate Z").clicked() {
+                                if let Some(id) = self.selected_node {
+                                    self.apply_scene_op("Rotate Z", |g| {
+                                        vox_core::world::rotate_transform(g, id, 2, 1)
+                                    });
+                                }
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        ui.label(format!("scene unavailable: {e}"));
+                    }
+                }
+                ui.separator();
                 ui.heading("Palette");
                 egui::Grid::new("palette_grid")
                     .spacing([2.0, 2.0])
@@ -485,8 +612,8 @@ impl eframe::App for VoxIceApp {
                 Mode::Model => {
                     let avail = ui.available_size();
                     let (rect, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
-                    if let Some(model) = self.doc.models.first() {
-                        paint_model(ui, rect, model, &self.doc.palette, &self.camera);
+                    if !self.doc.models.is_empty() {
+                        paint_scene(ui, rect, &self.doc, &self.camera);
                     }
                     // Orbit with right mouse.
                     if response.dragged_by(PointerButton::Secondary) {
