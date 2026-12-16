@@ -16,6 +16,8 @@ mod central;
 mod edit_ops;
 mod keymaps;
 mod project;
+#[cfg(test)]
+mod tests;
 use self::keymaps::{key_from_name, key_name_of};
 mod console;
 mod console_model;

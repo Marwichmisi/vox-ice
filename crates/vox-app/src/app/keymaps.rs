@@ -3,6 +3,26 @@
 
 pub(super) fn key_from_name(name: &str) -> Option<egui::Key> {
     use egui::Key;
+    // F-keys first (len > 1 keeps the plain 'F' letter binding).
+    if name.len() > 1 {
+        if let Some(fnum) = name.strip_prefix('F') {
+            return match fnum.parse::<u32>().ok()? {
+                1 => Some(Key::F1),
+                2 => Some(Key::F2),
+                3 => Some(Key::F3),
+                4 => Some(Key::F4),
+                5 => Some(Key::F5),
+                6 => Some(Key::F6),
+                7 => Some(Key::F7),
+                8 => Some(Key::F8),
+                9 => Some(Key::F9),
+                10 => Some(Key::F10),
+                11 => Some(Key::F11),
+                12 => Some(Key::F12),
+                _ => None,
+            };
+        }
+    }
     Some(match name {
         "Space" => Key::Space,
         "Tab" => Key::Tab,
@@ -14,9 +34,15 @@ pub(super) fn key_from_name(name: &str) -> Option<egui::Key> {
         "ArrowRight" => Key::ArrowRight,
         "Plus" => Key::Plus,
         "Minus" => Key::Minus,
+        "PageUp" => Key::PageUp,
+        "PageDown" => Key::PageDown,
+        "Home" => Key::Home,
+        "End" => Key::End,
+        "Escape" => Key::Escape,
+        "Enter" => Key::Enter,
         _ => {
             if name.len() == 1 {
-                let c = name.chars().next().unwrap();
+                let c = name.chars().next()?;
                 match c {
                     'A' => Key::A,
                     'B' => Key::B,
@@ -54,22 +80,6 @@ pub(super) fn key_from_name(name: &str) -> Option<egui::Key> {
                     '7' => Key::Num7,
                     '8' => Key::Num8,
                     '9' => Key::Num9,
-                    _ => return None,
-                }
-            } else if name.starts_with('F') {
-                match name.parse::<u32>().ok()? {
-                    1 => Key::F1,
-                    2 => Key::F2,
-                    3 => Key::F3,
-                    4 => Key::F4,
-                    5 => Key::F5,
-                    6 => Key::F6,
-                    7 => Key::F7,
-                    8 => Key::F8,
-                    9 => Key::F9,
-                    10 => Key::F10,
-                    11 => Key::F11,
-                    12 => Key::F12,
                     _ => return None,
                 }
             } else {
