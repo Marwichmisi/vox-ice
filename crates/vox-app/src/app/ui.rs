@@ -19,6 +19,17 @@ impl eframe::App for VoxIceApp {
             self.load_from(p);
         }
         self.drain_window_snap();
+        if let Some(f) = self.denoise_pending.take() {
+            let img = egui::ColorImage::from_rgba_unmultiplied(
+                [f.width as usize, f.height as usize],
+                &f.rgba,
+            );
+            self.render_tex = Some(ui.ctx().load_texture(
+                "render",
+                img,
+                egui::TextureOptions::default(),
+            ));
+        }
         self.load_icons(ui.ctx());
         self.sync_from_selection();
         // Animation playback advance (UI-time only; core stays deterministic).

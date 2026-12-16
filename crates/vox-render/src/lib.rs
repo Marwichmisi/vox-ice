@@ -10,12 +10,13 @@
 //! path tracer with the unified-material model. This crate does not
 //! mutate documents; it renders an immutable snapshot.
 
+pub mod denoise_plugin;
 pub mod pt;
 pub mod raster;
 pub mod raycast;
 pub mod sdf;
 
-pub use pt::{render_path, IblMap, ProjMode, PtOpts};
+pub use pt::{apply_film, render_path, render_path_hdr, IblMap, ProjMode, PtOpts, SkyMode};
 pub use raycast::{
     pick_voxel, pick_voxel_excluding, render_model, Camera, Hit, RenderOpts, RgbaImage,
 };

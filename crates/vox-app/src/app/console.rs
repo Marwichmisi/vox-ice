@@ -110,7 +110,7 @@ impl VoxIceApp {
         }
         match *cmd {
             "help" => {
-                self.status = "console: set pt_mode|cam_slot|pt_b_*|rm_b_*|b_mirror_*|b_axis_* · cam focus|face|x|y|z · sel_all|sel_none|sel_inv · copy|cut|paste · zero|full|fill|inv · size|shrink|fit · flip|loop|rot90|rot|scale|x2|xh|repeat|mir|dia <axis> · dil|ero|flood · xs <path> · task stop|status · o <fmt> · lay_name <id> <name>".into();
+                self.status = "console: set pt_mode|cam_slot|pt_b_*|rm_b_*|b_mirror_*|b_axis_* · cam focus|face|x|y|z · sel_all|sel_none|sel_inv · copy|cut|paste · zero|full|fill|inv · size|shrink|fit · flip|loop|rot90|rot|scale|x2|xh|repeat|mir|dia <axis> · dil|ero|flood · xs <path> · task stop|status · denoise exec|save|close [name] · o <fmt> · lay_name <id> <name>".into();
             }
             "task" => match arg(1) {
                 Some("stop") => {
@@ -166,7 +166,8 @@ impl VoxIceApp {
                     };
                     match var {
                         "pt_b_edge" => flip(&mut self.pt_edge),
-                        "pt_b_grid" | "pt_b_gd" | "pt_b_gd_grid" => flip(&mut self.pt_ground),
+                        "pt_b_grid" => flip(&mut self.pt_grid),
+                        "pt_b_gd" | "pt_b_gd_grid" => flip(&mut self.pt_ground),
                         "pt_b_sw" => flip(&mut self.pt_sun),
                         "pt_b_bg_c" | "pt_b_bg_a" => flip(&mut self.pt_transparent),
                         "rm_b_edge" => flip(&mut self.paint_opts.edges),
@@ -215,6 +216,7 @@ impl VoxIceApp {
                 }
                 None => self.status = "xs needs a shader path".into(),
             },
+            "denoise" => self.console_denoise(arg(1), arg(2)),
             "o" => self.console_export(arg(1)),
             "lay_name" => {
                 let id: Option<i32> = arg(1).and_then(|s| s.parse().ok());

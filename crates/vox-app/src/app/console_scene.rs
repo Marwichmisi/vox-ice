@@ -197,4 +197,102 @@ impl VoxIceApp {
         }
         true
     }
+    /// Current linear HDR buffer for denoising: the progressive
+    /// accumulation when available, else a fresh render.
+    fn denoise_source(&self) -> Option<(Vec<[f32; 4]>, u32, u32, vox_render::PtOpts)> {
+        let size = self.render_size.min(self.prefs.render_buffer.max(64));
+        let opts = self.pt_opts_for(self.pt_passes as u64);
+        if let Some(accum) = &self.pt_accum {
+            if accum.len() == (size * size) as usize {
+                return Some((
+                    accum.iter().map(|c| [c[0], c[1], c[2], 1.0]).collect(),
+                    size,
+                    size,
+                    opts,
+                ));
+            }
+        }
+        let model = self.doc.models.first()?;
+        let cam = vox_render::raycast::frame_camera(model, 45.0, 35.0, 50.0);
+        let hdr = vox_render::render_path_hdr(
+            model,
+            &self.doc.palette,
+            &self.doc.materials,
+            &cam,
+            size,
+            size,
+            &opts,
+        );
+        Some((hdr, size, size, opts))
+    }
+
+    /// Reference `denoise` command (REA 08 §4.3): `exec [name]`
+    /// loads `<plugin_dir>/<name>` fresh and denoises the current
+    /// render; `save` writes the denoised PNG; `close` drops the
+    /// filtered view. Missing/failing plugins fall back to the
+    /// unfiltered texture with the reference log lines.
+    pub(super) fn console_denoise(&mut self, sub: Option<&str>, name: Option<&str>) {
+        let plugin_name = name.unwrap_or("intel_oidn");
+        let resolve = |n: &str| {
+            if std::path::Path::new(n).is_file() {
+                Some(std::path::PathBuf::from(n))
+            } else {
+                vox_render::denoise_plugin::resolve_plugin(
+                    &vox_render::denoise_plugin::plugin_dir(),
+                    n,
+                )
+            }
+        };
+        match sub {
+            Some("close") => {
+                self.render_tex = None;
+                self.denoise_pending = None;
+                self.status = "denoise view closed".into();
+            }
+            Some("save") => {
+                let Some((mut hdr, w, h, opts)) = self.denoise_source() else {
+                    self.status = "denoise save: no model to render".into();
+                    return;
+                };
+                if let Some(path) = resolve("intel_oidn") {
+                    let _ = vox_render::denoise_plugin::denoise_oidn(&mut hdr, w, h, &path);
+                }
+                let frame = vox_render::apply_film(&hdr, w, h, &opts);
+                let path = std::path::PathBuf::from(&self.prefs.export_dir).join("denoise.png");
+                self.save_frame_png(&frame, &path, "denoise save");
+            }
+            Some("exec") => {
+                let Some((mut hdr, w, h, opts)) = self.denoise_source() else {
+                    self.status = "denoise exec: no model to render".into();
+                    return;
+                };
+                self.status = format!("denoiser : samples {}", self.pt_passes.max(1));
+                match resolve(plugin_name) {
+                    Some(path)
+                        if vox_render::denoise_plugin::denoise_oidn(&mut hdr, w, h, &path) =>
+                    {
+                        self.denoise_pending = Some(vox_render::apply_film(&hdr, w, h, &opts));
+                        self.status = format!(
+                            "denoise exec: filtered via {} ({} passes)",
+                            path.display(),
+                            self.pt_passes.max(1)
+                        );
+                    }
+                    _ => {
+                        self.status =
+                            "denoise failed (plugin unavailable; raw texture kept)".into();
+                    }
+                }
+            }
+            _ => match resolve(plugin_name) {
+                Some(path) => {
+                    self.status = format!("denoise: plugin resolved at {}", path.display())
+                }
+                None => {
+                    self.status =
+                        "[Error] denoise api is not found (try: denoise exec [name])".into()
+                }
+            },
+        }
+    }
 }

@@ -4,6 +4,30 @@
 use super::*;
 
 impl VoxIceApp {
+    /// Path-tracer options from the current sun/sky/display state
+    /// (shared by the single-frame path and progressive HDR
+    /// accumulation in the Render tab).
+    pub(super) fn pt_opts_for(&self, seed: u64) -> vox_render::PtOpts {
+        let el = self.sun_pitch_deg.to_radians();
+        let az = self.sun_yaw_deg.to_radians();
+        let sun_dir = [el.cos() * az.cos(), el.cos() * az.sin(), el.sin()];
+        vox_render::PtOpts {
+            spp: self.render_spp,
+            seed: 0xC0FFEE ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            ground: self.pt_ground,
+            ground_grid: self.pt_grid,
+            sun_enabled: self.pt_sun,
+            sun_dir,
+            sun_radius_deg: self.sun_radius_deg,
+            sky_mode: self.sky_mode,
+            ambient: self.prefs.ambient,
+            translucent_shadow: self.pt_translucent,
+            sparse_volume: self.pt_sparse,
+            transparent_bg: self.pt_transparent,
+            ..Default::default()
+        }
+    }
+
     pub(super) fn render_current_frame(
         &self,
         model: &Model,
@@ -12,14 +36,7 @@ impl VoxIceApp {
     ) -> vox_render::Frame {
         let cam = vox_render::raycast::frame_camera(model, 45.0, 35.0, 50.0);
         if self.render_pt {
-            let opts = vox_render::PtOpts {
-                spp: self.render_spp,
-                seed: 0xC0FFEE ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
-                ground: self.pt_ground,
-                sun_enabled: self.pt_sun,
-                transparent_bg: self.pt_transparent,
-                ..Default::default()
-            };
+            let opts = self.pt_opts_for(seed);
             let mut frame = vox_render::render_path(
                 model,
                 &self.doc.palette,
@@ -43,12 +60,13 @@ impl VoxIceApp {
                 size,
                 &vox_render::raycast::RenderOpts {
                     ambient: self.prefs.ambient,
+                    cell_size: self.cell_size,
                     ..Default::default()
                 },
             ),
             RenderShape::Lego => {
                 let opts = vox_render::raycast::RenderOpts {
-                    cell_inset: 0.12,
+                    cell_inset: self.lego_inset,
                     ..Default::default()
                 };
                 vox_render::render_model(model, &self.doc.palette, &cam, size, size, &opts)
@@ -77,6 +95,7 @@ impl VoxIceApp {
                 size,
                 &vox_render::raycast::RenderOpts {
                     ambient: self.prefs.ambient,
+                    cell_size: self.cell_size,
                     ..Default::default()
                 },
                 vox_render::sdf::SdfShape::Sphere,
@@ -89,9 +108,23 @@ impl VoxIceApp {
                 size,
                 &vox_render::raycast::RenderOpts {
                     ambient: self.prefs.ambient,
+                    cell_size: self.cell_size,
                     ..Default::default()
                 },
                 vox_render::sdf::SdfShape::Cylinder,
+            ),
+            RenderShape::Clay => vox_render::sdf::render_sdf(
+                model,
+                &self.doc.palette,
+                &cam,
+                size,
+                size,
+                &vox_render::raycast::RenderOpts {
+                    ambient: self.prefs.ambient,
+                    cell_size: self.cell_size,
+                    ..Default::default()
+                },
+                vox_render::sdf::SdfShape::Clay,
             ),
         }
     }

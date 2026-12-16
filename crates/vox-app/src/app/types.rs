@@ -84,6 +84,7 @@ pub(super) enum RenderShape {
     MarchingCubes,
     Sphere,
     Cylinder,
+    Clay,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

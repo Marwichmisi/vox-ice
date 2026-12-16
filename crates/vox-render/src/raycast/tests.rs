@@ -1,5 +1,5 @@
 use super::*;
-use vox_core::Rgba;
+use vox_core::{Palette, Rgba};
 
 fn setup() -> (Model, Palette) {
     let mut m = Model::new([4, 4, 4]).unwrap();

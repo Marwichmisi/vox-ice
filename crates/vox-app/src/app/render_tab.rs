@@ -17,6 +17,7 @@ impl VoxIceApp {
             );
             ui.selectable_value(&mut self.render_shape, RenderShape::Sphere, "Sphere");
             ui.selectable_value(&mut self.render_shape, RenderShape::Cylinder, "Cylinder");
+            ui.selectable_value(&mut self.render_shape, RenderShape::Clay, "Clay");
             ui.add(egui::Slider::new(&mut self.render_size, 64..=1024).text("Size"));
             // The `render_buffer` preference caps every
             // render/snap size produced from this tab.
@@ -58,24 +59,51 @@ impl VoxIceApp {
                     );
                 }
             }
-            if ui.button("Turntable 12").clicked() {
+            ui.add(
+                egui::DragValue::new(&mut self.turntable_frames)
+                    .range(1..=720)
+                    .prefix("TT frames"),
+            );
+            ui.add(egui::Slider::new(&mut self.turntable_angle_deg, 1.0..=90.0).text("TT angle"));
+            ui.checkbox(&mut self.turntable_blur, "TT motion blur");
+            if ui
+                .button(format!("Turntable {}", self.turntable_frames))
+                .clicked()
+            {
                 if let Some(m) = self.doc.models.first().cloned() {
                     let mut last = String::new();
                     let snap_size = 256u32.min(self.prefs.render_buffer.max(64));
-                    for i in 0..12u32 {
-                        let cam =
-                            vox_render::raycast::frame_camera(&m, i as f32 * 30.0, 20.0, 50.0);
-                        let f = vox_render::render_model(
-                            &m,
-                            &self.doc.palette,
-                            &cam,
-                            snap_size,
-                            snap_size,
-                            &vox_render::raycast::RenderOpts {
-                                ambient: self.prefs.ambient,
-                                ..Default::default()
-                            },
-                        );
+                    let frames = self.turntable_frames;
+                    let step = self.turntable_angle_deg;
+                    for i in 0..frames {
+                        let az = i as f32 * step;
+                        let render_at = |azimuth: f32| {
+                            let cam = vox_render::raycast::frame_camera(&m, azimuth, 20.0, 50.0);
+                            vox_render::render_model(
+                                &m,
+                                &self.doc.palette,
+                                &cam,
+                                snap_size,
+                                snap_size,
+                                &vox_render::raycast::RenderOpts {
+                                    ambient: self.prefs.ambient,
+                                    ..Default::default()
+                                },
+                            )
+                        };
+                        let f = if self.turntable_blur && frames > 1 {
+                            // Motion blur: average the temporal
+                            // neighbours of this frame's azimuth.
+                            let a = render_at(az - step * 0.5);
+                            let b = render_at(az + step * 0.5);
+                            let mut mixed = a;
+                            for (dst, src) in mixed.rgba.iter_mut().zip(&b.rgba) {
+                                *dst = ((*dst as u16 + *src as u16) / 2) as u8;
+                            }
+                            mixed
+                        } else {
+                            render_at(az)
+                        };
                         let p = std::path::PathBuf::from(format!(
                             "{}/turntable_{i:02}.png",
                             self.prefs.export_dir
@@ -88,7 +116,7 @@ impl VoxIceApp {
                             last = p.display().to_string();
                         }
                     }
-                    self.status = format!("turntable: wrote 12 frames, last {last}");
+                    self.status = format!("turntable: wrote {frames} frames, last {last}");
                 }
             }
             if ui.button("Render Anim").clicked() {
@@ -123,6 +151,45 @@ impl VoxIceApp {
                 }
             }
         });
+        // Shape-specific parameters (lego inset / SDF cell size).
+        ui.horizontal_wrapped(|ui| match self.render_shape {
+            RenderShape::Lego => {
+                ui.add(egui::Slider::new(&mut self.lego_inset, 0.0..=0.45).text("Lego inset"));
+            }
+            RenderShape::Sphere | RenderShape::Cylinder | RenderShape::Clay => {
+                ui.add(egui::Slider::new(&mut self.cell_size, 0.5..=2.0).text("Cell size"));
+            }
+            _ => {}
+        });
+        if self.render_pt {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Sun:");
+                ui.add(egui::Slider::new(&mut self.sun_pitch_deg, -85.0..=85.0).text("Pitch"));
+                ui.add(egui::Slider::new(&mut self.sun_yaw_deg, -180.0..=180.0).text("Yaw"));
+                ui.add(egui::Slider::new(&mut self.sun_radius_deg, 0.1..=10.0).text("Area deg"));
+                ui.label("Sky:");
+                ui.selectable_value(
+                    &mut self.sky_mode,
+                    vox_render::SkyMode::Gradient,
+                    "Gradient",
+                );
+                ui.selectable_value(&mut self.sky_mode, vox_render::SkyMode::Uniform, "Uniform");
+                ui.selectable_value(
+                    &mut self.sky_mode,
+                    vox_render::SkyMode::Atmosphere,
+                    "Atmosphere",
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.pt_grid, "Grid");
+                ui.checkbox(&mut self.pt_ground, "Ground");
+                ui.checkbox(&mut self.pt_sun, "Shadow");
+                ui.checkbox(&mut self.pt_transparent, "Transparent bg");
+                ui.checkbox(&mut self.pt_edge, "Edges");
+                ui.checkbox(&mut self.pt_translucent, "Translucent shadow");
+                ui.checkbox(&mut self.pt_sparse, "Sparse volume");
+            });
+        }
         // Progressive PT accumulation (R-01): each frame adds
         // a seeded pass; reset on scene/shape/size change.
         let shape_disc = match self.render_shape {
@@ -131,6 +198,7 @@ impl VoxIceApp {
             RenderShape::MarchingCubes => 2,
             RenderShape::Sphere => 3,
             RenderShape::Cylinder => 4,
+            RenderShape::Clay => 5,
         };
         let cur_key = (self.doc.revision, shape_disc, self.render_size);
         if self.pt_key != Some(cur_key) {
@@ -141,41 +209,47 @@ impl VoxIceApp {
         }
         if self.render_pt && self.pt_playing && self.pt_passes < 256 {
             if let Some(model) = self.doc.models.first().cloned() {
-                let pass =
-                    self.render_current_frame(&model, self.render_size, self.pt_passes as u64);
+                // Linear HDR accumulation (no 8-bit requantization
+                // per pass; film applied only for display).
+                let size = self.render_size;
+                let opts = self.pt_opts_for(self.pt_passes as u64);
+                let cam = vox_render::raycast::frame_camera(&model, 45.0, 35.0, 50.0);
+                let hdr = vox_render::render_path_hdr(
+                    &model,
+                    &self.doc.palette,
+                    &self.doc.materials,
+                    &cam,
+                    size,
+                    size,
+                    &opts,
+                );
                 let n = (self.pt_passes + 1) as f32;
                 let accum = self
                     .pt_accum
-                    .get_or_insert_with(|| vec![[0.0f32; 3]; (pass.width * pass.height) as usize]);
-                if accum.len() == (pass.width * pass.height) as usize {
-                    for (i, px) in pass.rgba.chunks(4).enumerate() {
-                        let lin = [
-                            (px[0] as f32 / 255.0).powf(2.2),
-                            (px[1] as f32 / 255.0).powf(2.2),
-                            (px[2] as f32 / 255.0).powf(2.2),
-                        ];
+                    .get_or_insert_with(|| vec![[0.0f32; 3]; hdr.len()]);
+                if accum.len() == hdr.len() {
+                    for (i, px) in hdr.iter().enumerate() {
                         accum[i] = [
-                            accum[i][0] + (lin[0] - accum[i][0]) / n,
-                            accum[i][1] + (lin[1] - accum[i][1]) / n,
-                            accum[i][2] + (lin[2] - accum[i][2]) / n,
+                            accum[i][0] + (px[0] - accum[i][0]) / n,
+                            accum[i][1] + (px[1] - accum[i][1]) / n,
+                            accum[i][2] + (px[2] - accum[i][2]) / n,
                         ];
                     }
                 }
                 self.pt_passes += 1;
                 if self.pt_passes.is_multiple_of(4) || self.pt_passes >= 256 {
-                    let mut rgba = vec![0u8; (pass.width * pass.height * 4) as usize];
-                    for (i, c) in accum.iter().enumerate() {
-                        for ch in 0..3 {
-                            rgba[i * 4 + ch] = (c[ch].max(0.0).powf(1.0 / 2.2) * 255.0)
-                                .round()
-                                .clamp(0.0, 255.0)
-                                as u8;
-                        }
-                        rgba[i * 4 + 3] = 255;
+                    let display: Vec<[f32; 4]> = accum
+                        .iter()
+                        .zip(&hdr)
+                        .map(|(c, h)| [c[0], c[1], c[2], h[3]])
+                        .collect();
+                    let mut frame = vox_render::apply_film(&display, size, size, &opts);
+                    if self.pt_edge {
+                        crate::app::render_frame::edge_darken(&mut frame);
                     }
                     let img = egui::ColorImage::from_rgba_unmultiplied(
-                        [pass.width as usize, pass.height as usize],
-                        &rgba,
+                        [frame.width as usize, frame.height as usize],
+                        &frame.rgba,
                     );
                     self.render_tex = Some(ui.ctx().load_texture(
                         "render",

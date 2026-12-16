@@ -1,8 +1,15 @@
 //! Path tracing core: medium-aware traversal (glass), sky/fog.
 
 use super::PtOpts;
-use crate::raycast::{pick_voxel, pick_voxel_excluding};
+use crate::raycast::{pick_voxel, pick_voxel_excluding, pick_voxel_sparse, SparseGrid};
 use vox_core::{Material, Model, Palette};
+
+mod environment;
+mod pdf;
+
+use environment::{apply_fog, sky};
+use pdf::{cosine_dir, ggx_pdf, ggx_reflect, hg_dir, hg_pdf};
+pub(super) use pdf::{power_heuristic, shadow_transmittance, sun_disc_pdf};
 
 pub(super) struct Rng(pub(super) u64);
 
@@ -68,150 +75,65 @@ fn fresnel(cosi: f32, ior: f32) -> f32 {
     f0 + (1.0 - f0) * m.powi(5)
 }
 
-/// Importance-sample a GGX half-vector (Walter et al.) for roughness
-/// `rough` in (0,1], reflect `dir` about it. None if the reflected ray
-/// goes below the surface (caller falls back to jittered reflection).
-fn ggx_reflect(dir: [f32; 3], n: [f32; 3], rough: f32, rng: &mut Rng) -> Option<[f32; 3]> {
-    let alpha = rough.clamp(0.02, 1.0).powi(2);
-    let xi = rng.next_f32();
-    let phi = 2.0 * std::f32::consts::PI * rng.next_f32();
-    let cos_t = ((1.0 - xi) / (1.0 + (alpha * alpha - 1.0) * xi))
-        .max(0.0)
-        .sqrt();
-    let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
-    let upref = if n[2].abs() > 0.99 {
-        [1.0, 0.0, 0.0]
-    } else {
-        [0.0, 0.0, 1.0]
-    };
-    let t = norm(cross(upref, n));
-    let b = cross(n, t);
-    let h = norm(add(
-        add(scale(t, sin_t * phi.cos()), scale(b, sin_t * phi.sin())),
-        scale(n, cos_t),
-    ));
-    let out = reflect(dir, h);
-    if dot(out, n) > 0.0 {
-        Some(norm(out))
-    } else {
-        None
-    }
-}
-
-/// Henyey-Greenstein phase sampling around `dir` (media `_g` prop).
-fn hg_dir(dir: [f32; 3], g: f32, rng: &mut Rng) -> [f32; 3] {
-    let xi = rng.next_f32();
-    let cos_t = if g.abs() < 1e-3 {
-        2.0 * xi - 1.0
-    } else {
-        let x = (1.0 - g * g) / (1.0 - g + 2.0 * g * xi);
-        ((1.0 + g * g - x * x) / (2.0 * g)).clamp(-1.0, 1.0)
-    };
-    let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
-    let phi = 2.0 * std::f32::consts::PI * rng.next_f32();
-    let upref = if dir[2].abs() > 0.99 {
-        [1.0, 0.0, 0.0]
-    } else {
-        [0.0, 0.0, 1.0]
-    };
-    let t = norm(cross(upref, dir));
-    let b = cross(dir, t);
-    norm(add(
-        add(scale(t, sin_t * phi.cos()), scale(b, sin_t * phi.sin())),
-        scale(dir, cos_t),
-    ))
-}
-
-fn cosine_dir(n: [f32; 3], rng: &mut Rng) -> [f32; 3] {
-    let u = rng.next_f32();
-    let v = rng.next_f32();
-    let (r, phi) = (u.sqrt(), 2.0 * std::f32::consts::PI * v);
-    let x = r * phi.cos();
-    let y = r * phi.sin();
-    let z = (1.0 - u).max(0.0).sqrt();
-    let upref = if n[2].abs() > 0.99 {
-        [1.0, 0.0, 0.0]
-    } else {
-        [0.0, 0.0, 1.0]
-    };
-    let t = norm(cross(upref, n));
-    let b = cross(n, t);
-    norm(add(add(scale(t, x), scale(b, y)), scale(n, z)))
-}
-
 fn mat_float(m: &Material, key: &str, default: f32) -> f32 {
     m.get(key)
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(default)
 }
 
-fn sky(dir: [f32; 3], opts: &PtOpts) -> [f32; 3] {
-    let mut base = if let Some(ibl) = &opts.ibl {
-        ibl.sample(dir)
-    } else {
-        let t = (dir[2] * 0.5 + 0.5).clamp(0.0, 1.0);
-        [
-            opts.sky_bottom[0] + (opts.sky_top[0] - opts.sky_bottom[0]) * t,
-            opts.sky_bottom[1] + (opts.sky_top[1] - opts.sky_bottom[1]) * t,
-            opts.sky_bottom[2] + (opts.sky_top[2] - opts.sky_bottom[2]) * t,
-        ]
-    };
-    // Horizon band blend around dir.z == horizon.
-    let hb = (1.0 - (dir[2] - opts.horizon).abs() * 8.0).clamp(0.0, 1.0);
-    if hb > 0.0 {
-        base = [
-            base[0] + (opts.horizon_color[0] - base[0]) * hb,
-            base[1] + (opts.horizon_color[1] - base[1]) * hb,
-            base[2] + (opts.horizon_color[2] - base[2]) * hb,
-        ];
-    }
-    if opts.sun_enabled {
-        let d = dot(dir, norm(opts.sun_dir));
-        if d > 0.9993 {
-            return add(base, scale(opts.sun_color, 6.0));
-        }
-    }
-    base
-}
-
-fn apply_fog(col: [f32; 3], dist: f32, opts: &PtOpts) -> [f32; 3] {
-    if opts.fog_density <= 0.0 {
-        return col;
-    }
-    let f = 1.0 - (-opts.fog_density * dist.max(0.0)).exp();
-    [
-        col[0] + (opts.fog_color[0] - col[0]) * f,
-        col[1] + (opts.fog_color[1] - col[1]) * f,
-        col[2] + (opts.fog_color[2] - col[2]) * f,
-    ]
-}
-
 /// Glass medium state: (palette index, ior, tint, current cell).
 type Medium = (usize, f32, [f32; 3], [i32; 3]);
 
+/// Shared scene/options bundle for [`trace_path`] (keeps the
+/// signature small; `sparse` is the optional acceleration grid).
+pub(super) struct TraceScene<'a> {
+    pub(super) model: &'a Model,
+    pub(super) palette: &'a Palette,
+    pub(super) materials: &'a [Material],
+    pub(super) opts: &'a PtOpts,
+    pub(super) sparse: Option<&'a SparseGrid>,
+}
+
 pub(super) fn trace_path(
-    model: &Model,
-    palette: &Palette,
-    materials: &[Material],
+    scene: &TraceScene<'_>,
     mut origin: [f32; 3],
     mut dir: [f32; 3],
-    opts: &PtOpts,
     rng: &mut Rng,
 ) -> ([f32; 3], bool) {
+    let TraceScene {
+        model,
+        palette,
+        materials,
+        opts,
+        sparse,
+    } = *scene;
     let mut hit_any = false;
     let mut throughput = [1.0f32; 3];
     let mut radiance = [0.0f32; 3];
     let mut first_hit = true;
+    // Per-lobe bounce budgets + pdf of the direction that led here
+    // (for MIS weighting of the sun disc on the next miss).
+    let mut diff_left = opts.diffuse_bounces;
+    let mut spec_left = opts.specular_bounces;
+    let mut scat_left = opts.scatter_bounces;
+    let mut last_pdf = 0.0f32;
     let mut medium: Option<Medium> = None;
     // Scatter medium state: (albedo tint, sigma, g, current cell).
     let mut scatter: Option<([f32; 3], f32, f32, [i32; 3])> = None;
     let mut dist_in_glass = 0.0f32;
     let mut total_dist = 0.0f32;
     for _ in 0..opts.bounces {
-        let hit_opt = match (&medium, &scatter) {
-            (Some((_, _, _, cell)), _) => pick_voxel_excluding(model, origin, dir, *cell),
-            (_, Some((_, _, _, cell))) => pick_voxel_excluding(model, origin, dir, *cell),
-            _ => pick_voxel(model, origin, dir),
+        let exclude = match (&medium, &scatter) {
+            (Some((_, _, _, cell)), _) => Some(*cell),
+            (_, Some((_, _, _, cell))) => Some(*cell),
+            _ => None,
+        };
+        let hit_opt = match sparse {
+            Some(g) => pick_voxel_sparse(model, origin, dir, exclude, g),
+            None => match exclude {
+                Some(c) => pick_voxel_excluding(model, origin, dir, c),
+                None => pick_voxel(model, origin, dir),
+            },
         };
         let Some(mut hit) = hit_opt else {
             if let Some((_, _, tint, _)) = medium {
@@ -222,22 +144,30 @@ pub(super) fn trace_path(
                 ];
                 throughput = mul3(throughput, att);
             }
+            // MIS: weight the sun disc by this technique's share
+            // against direct sun sampling (primary rays: weight 1).
+            let sun_w = if opts.sun_enabled && last_pdf > 0.0 {
+                power_heuristic(last_pdf, sun_disc_pdf(opts))
+            } else {
+                1.0
+            };
             let sky_col = if opts.ground && dir[2] < -0.001 {
                 let tg = -origin[2] / dir[2];
                 if tg > 0.0 {
                     let px = origin[0] + dir[0] * tg;
                     let py = origin[1] + dir[1] * tg;
-                    let on_grid = px.fract().abs() < 0.04
-                        || px.fract() > 0.96
-                        || py.fract().abs() < 0.04
-                        || py.fract() > 0.96;
+                    let on_grid = opts.ground_grid
+                        && (px.fract().abs() < 0.04
+                            || px.fract() > 0.96
+                            || py.fract().abs() < 0.04
+                            || py.fract() > 0.96);
                     let f = if on_grid { 0.6 } else { 1.0 };
                     [0.42 * f, 0.40 * f, 0.35 * f]
                 } else {
-                    sky(dir, opts)
+                    sky(dir, opts, sun_w)
                 }
             } else {
-                sky(dir, opts)
+                sky(dir, opts, sun_w)
             };
             return (
                 apply_fog(add(radiance, mul3(throughput, sky_col)), total_dist, opts),
@@ -250,13 +180,19 @@ pub(super) fn trace_path(
         if let Some((salbedo, sigma, g, _)) = scatter {
             let s = (-(1.0 - rng.next_f32()).ln()) / sigma.max(1e-4);
             if s < hit.t {
+                if scat_left == 0 {
+                    break;
+                }
+                scat_left -= 1;
                 total_dist += s;
                 let sp = add(origin, scale(dir, s));
                 throughput = mul3(throughput, salbedo);
                 if throughput.iter().all(|v| *v < 0.001) {
                     break;
                 }
-                dir = hg_dir(dir, g, rng);
+                let nd = hg_dir(dir, g, rng);
+                last_pdf = hg_pdf(dir, nd, g);
+                dir = nd;
                 origin = add(sp, scale(dir, 0.001));
                 continue;
             }
@@ -283,6 +219,7 @@ pub(super) fn trace_path(
                 }
                 None => {
                     dir = reflect(dir, hit.normal);
+                    last_pdf = 1.0;
                     origin = add(point, scale(dir, 0.001));
                     continue;
                 }
@@ -299,6 +236,26 @@ pub(super) fn trace_path(
         let kind = mat.and_then(|m| m.kind()).unwrap_or("_diffuse");
         let n = hit.normal;
         match kind {
+            "_metal" | "_glass" => {
+                if spec_left == 0 {
+                    break;
+                }
+                spec_left -= 1;
+            }
+            "_media" | "_scatter" => {
+                if scat_left == 0 {
+                    break;
+                }
+                scat_left -= 1;
+            }
+            _ => {
+                if diff_left == 0 {
+                    break;
+                }
+                diff_left -= 1;
+            }
+        }
+        match kind {
             "_emit" => {
                 let m = mat.unwrap();
                 let intensity = mat_float(m, "_emit", 1.0) * mat_float(m, "_flux", 1.0);
@@ -313,6 +270,7 @@ pub(super) fn trace_path(
                 let sigma = mat_float(m, "_sigma", mat_float(m, "_density", 1.0)).max(0.01);
                 let g = mat_float(m, "_g", 0.41).clamp(-0.9, 0.9);
                 scatter = Some((albedo, sigma, g, hit.cell));
+                last_pdf = 1.0;
                 origin = add(point, scale(dir, 0.001));
                 let _ = &mut hit;
             }
@@ -330,6 +288,7 @@ pub(super) fn trace_path(
                 let f = fresnel(cosi, ior);
                 if rng.next_f32() < f {
                     dir = reflect(dir, n);
+                    last_pdf = f.max(0.001);
                     origin = add(point, scale(n, 0.001));
                 } else if let Some(rd) = refract(dir, n, 1.0 / ior) {
                     let tint = [
@@ -339,10 +298,12 @@ pub(super) fn trace_path(
                     ];
                     medium = Some((hit.index as usize, ior, tint, hit.cell));
                     dist_in_glass = 0.0;
+                    last_pdf = (1.0 - f).max(0.001);
                     dir = rd;
                     origin = add(point, scale(rd, 0.001));
                 } else {
                     dir = reflect(dir, n);
+                    last_pdf = 1.0;
                     origin = add(point, scale(n, 0.001));
                 }
                 let _ = &mut hit;
@@ -354,8 +315,9 @@ pub(super) fn trace_path(
                 // a delta light evaluated on the first diffuse hit, so
                 // the GGX-sampled indirect lobe is the complementary
                 // estimator for the specular bounce.
-                let d = match ggx_reflect(dir, n, rough, rng) {
-                    Some(v) => v,
+                let incoming = dir;
+                let (d, used_ggx) = match ggx_reflect(dir, n, rough, rng) {
+                    Some(v) => (v, true),
                     None => {
                         let jitter = cosine_dir(n, rng);
                         let j = norm([
@@ -363,33 +325,47 @@ pub(super) fn trace_path(
                             reflected[1] + jitter[1] * rough,
                             reflected[2] + jitter[2] * rough,
                         ]);
-                        if dot(j, n) > 0.0 {
-                            j
-                        } else {
-                            reflected
-                        }
+                        (if dot(j, n) > 0.0 { j } else { reflected }, false)
                     }
+                };
+                last_pdf = if used_ggx {
+                    ggx_pdf(incoming, d, n, rough)
+                } else {
+                    (dot(d, n) / std::f32::consts::PI).max(0.0)
                 };
                 throughput = mul3(throughput, albedo);
                 origin = add(point, scale(n, 0.001));
                 dir = d;
             }
             _ => {
-                // Direct sun lighting with shadow ray (first hit only).
+                // Direct sun lighting with shadow ray (first hit only),
+                // MIS-weighted against the BSDF continuation pdf.
                 if first_hit && opts.sun_enabled {
                     let sun_dir = norm(opts.sun_dir);
                     let ndl = dot(n, sun_dir);
                     if ndl > 0.0 {
                         let s_origin = add(point, scale(n, 0.001));
-                        if pick_voxel(model, s_origin, sun_dir).is_none() {
-                            let direct = mul3(albedo, scale(opts.sun_color, ndl * 1.5));
+                        let pdf_bsdf = ndl / std::f32::consts::PI;
+                        let w_light = power_heuristic(sun_disc_pdf(opts), pdf_bsdf);
+                        let direct = mul3(albedo, scale(opts.sun_color, ndl * 1.5 * w_light));
+                        if opts.translucent_shadow {
+                            let tr = shadow_transmittance(
+                                model, palette, materials, s_origin, sun_dir, opts,
+                            );
+                            radiance = add(radiance, mul3(throughput, mul3(direct, tr)));
+                        } else if pick_voxel(model, s_origin, sun_dir).is_none() {
                             radiance = add(radiance, mul3(throughput, direct));
                         }
                     }
                 }
+                if opts.ambient > 0.0 {
+                    let amb = mul3(albedo, scale(opts.sky_bottom, opts.ambient * 0.3));
+                    radiance = add(radiance, mul3(throughput, amb));
+                }
                 throughput = mul3(throughput, albedo);
                 origin = add(point, scale(n, 0.001));
                 dir = cosine_dir(n, rng);
+                last_pdf = (dot(dir, n) / std::f32::consts::PI).max(0.0);
             }
         }
         first_hit = false;

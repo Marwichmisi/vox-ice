@@ -16,6 +16,15 @@ use crate::Frame;
 pub enum SdfShape {
     Sphere,
     Cylinder,
+    /// Smoothed union (polynomial smooth-min over spheres):
+    /// the reference clay look.
+    Clay,
+}
+
+/// Polynomial smooth-min (k = smoothing radius).
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = (0.5 - 0.5 * (a - b) / k).clamp(0.0, 1.0);
+    a + (b - a) * h - k * h * (1.0 - h)
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -47,7 +56,7 @@ fn norm(v: [f32; 3]) -> [f32; 3] {
 }
 
 /// (distance, nearest occupied palette index) at world point `p`.
-fn field(model: &Model, p: [f32; 3], shape: SdfShape) -> (f32, u8) {
+fn field(model: &Model, p: [f32; 3], shape: SdfShape, radius_scale: f32) -> (f32, u8) {
     let size = model.size();
     let c = [
         p[0].floor() as i32,
@@ -78,16 +87,27 @@ fn field(model: &Model, p: [f32; 3], shape: SdfShape) -> (f32, u8) {
                     SdfShape::Sphere => {
                         let center = [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5];
                         let w = sub(p, center);
-                        dot(w, w).sqrt() - 0.55
+                        dot(w, w).sqrt() - 0.55 * radius_scale
                     }
                     SdfShape::Cylinder => {
                         let zc = p[2].clamp(z as f32, z as f32 + 1.0);
                         let q = [x as f32 + 0.5, y as f32 + 0.5, zc];
                         let w = sub(p, q);
-                        dot(w, w).sqrt() - 0.55
+                        dot(w, w).sqrt() - 0.55 * radius_scale
+                    }
+                    SdfShape::Clay => {
+                        let center = [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5];
+                        let w = sub(p, center);
+                        dot(w, w).sqrt() - 0.62 * radius_scale
                     }
                 };
-                if d < best.0 {
+                if shape == SdfShape::Clay && best.1 != 0 {
+                    // Smooth-min blend with the running best field.
+                    let blended = smin(best.0, d, 0.45 * radius_scale);
+                    if blended < best.0 {
+                        best = (blended, idx);
+                    }
+                } else if d < best.0 {
                     best = (d, idx);
                 }
             }
@@ -100,14 +120,14 @@ fn field(model: &Model, p: [f32; 3], shape: SdfShape) -> (f32, u8) {
     }
 }
 
-fn gradient(model: &Model, p: [f32; 3], shape: SdfShape) -> [f32; 3] {
+fn gradient(model: &Model, p: [f32; 3], shape: SdfShape, radius_scale: f32) -> [f32; 3] {
     let e = 0.05f32;
-    let gx = field(model, [p[0] + e, p[1], p[2]], shape).0
-        - field(model, [p[0] - e, p[1], p[2]], shape).0;
-    let gy = field(model, [p[0], p[1] + e, p[2]], shape).0
-        - field(model, [p[0], p[1] - e, p[2]], shape).0;
-    let gz = field(model, [p[0], p[1], p[2] + e], shape).0
-        - field(model, [p[0], p[1], p[2] - e], shape).0;
+    let gx = field(model, [p[0] + e, p[1], p[2]], shape, radius_scale).0
+        - field(model, [p[0] - e, p[1], p[2]], shape, radius_scale).0;
+    let gy = field(model, [p[0], p[1] + e, p[2]], shape, radius_scale).0
+        - field(model, [p[0], p[1] - e, p[2]], shape, radius_scale).0;
+    let gz = field(model, [p[0], p[1], p[2] + e], shape, radius_scale).0
+        - field(model, [p[0], p[1], p[2] - e], shape, radius_scale).0;
     norm([gx, gy, gz])
 }
 
@@ -150,9 +170,9 @@ pub fn render_sdf(
             let mut pixel = opts.background;
             for _ in 0..128 {
                 let p = add(cam.eye, scale(dir, t));
-                let (d, idx) = field(model, p, shape);
+                let (d, idx) = field(model, p, shape, opts.cell_size);
                 if idx != 0 && d < 0.005 {
-                    let n = gradient(model, p, shape);
+                    let n = gradient(model, p, shape, opts.cell_size);
                     let c = palette.get(idx);
                     let ndl = dot(n, light).max(0.0);
                     let f = opts.ambient + (1.0 - opts.ambient) * ndl;

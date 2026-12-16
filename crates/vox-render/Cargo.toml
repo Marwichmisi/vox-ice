@@ -6,4 +6,5 @@ version.workspace = true
 description = "Vox Ice GPU rendering (wgpu): sparse meshing and the interactive viewport pass."
 
 [dependencies]
+libloading = "0.9.1"
 vox-core = { path = "../vox-core" }

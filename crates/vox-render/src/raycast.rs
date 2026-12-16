@@ -1,8 +1,14 @@
 //! DDA voxel raycasting with flat Lambert shading.
 
-use vox_core::{Model, Palette};
+use vox_core::Model;
 
 use crate::Frame;
+
+mod render;
+mod sparse;
+
+pub use render::render_model;
+pub use sparse::SparseGrid;
 
 pub type RgbaImage = Frame;
 
@@ -29,6 +35,9 @@ pub struct RenderOpts {
     /// Lego mode: shrink each voxel cube by this fraction (0..0.45)
     /// for hit testing (0 = solid cubes).
     pub cell_inset: f32,
+    /// SDF shape cell size: scales the sphere/cylinder/clay radius
+    /// (1.0 = unit voxels). Ignored by the cube raycaster.
+    pub cell_size: f32,
 }
 
 impl Default for RenderOpts {
@@ -39,6 +48,7 @@ impl Default for RenderOpts {
             ambient: 0.3,
             ground_color: Some([96, 90, 80, 255]),
             cell_inset: 0.0,
+            cell_size: 1.0,
         }
     }
 }
@@ -93,98 +103,6 @@ pub fn frame_camera(
     }
 }
 
-/// Render one model. Deterministic: same inputs ⇒ identical pixels.
-pub fn render_model(
-    model: &Model,
-    palette: &Palette,
-    cam: &Camera,
-    width: u32,
-    height: u32,
-    opts: &RenderOpts,
-) -> Frame {
-    let forward = norm(sub(cam.target, cam.eye));
-    let up_world = if forward[2].abs() > 0.99 {
-        [0.0, 1.0, 0.0]
-    } else {
-        [0.0, 0.0, 1.0]
-    };
-    let right = norm(cross(forward, up_world));
-    let up = cross(right, forward);
-    let aspect = if height == 0 {
-        1.0
-    } else {
-        width as f32 / height as f32
-    };
-    let tan_half = (cam.fov_degrees.to_radians() / 2.0).tan();
-    let light = norm(opts.light_dir);
-
-    let mut rgba = vec![0u8; (width * height * 4) as usize];
-    for py in 0..height {
-        // NDC: x in [-aspect, aspect]*tan, y in [-1,1]*tan (y up), flipped for rows.
-        let ndc_y = 1.0 - 2.0 * (py as f32 + 0.5) / height.max(1) as f32;
-        for px in 0..width {
-            let ndc_x = 2.0 * (px as f32 + 0.5) / width.max(1) as f32 - 1.0;
-            let (origin, dir) = if let Some(scale) = cam.orthographic_scale {
-                let o = [
-                    cam.eye[0]
-                        + right[0] * ndc_x * aspect * scale / 2.0
-                        + up[0] * ndc_y * scale / 2.0,
-                    cam.eye[1]
-                        + right[1] * ndc_x * aspect * scale / 2.0
-                        + up[1] * ndc_y * scale / 2.0,
-                    cam.eye[2]
-                        + right[2] * ndc_x * aspect * scale / 2.0
-                        + up[2] * ndc_y * scale / 2.0,
-                ];
-                (o, forward)
-            } else {
-                let d = norm([
-                    forward[0] + right[0] * ndc_x * aspect * tan_half + up[0] * ndc_y * tan_half,
-                    forward[1] + right[1] * ndc_x * aspect * tan_half + up[1] * ndc_y * tan_half,
-                    forward[2] + right[2] * ndc_x * aspect * tan_half + up[2] * ndc_y * tan_half,
-                ]);
-                (cam.eye, d)
-            };
-            let pixel = match trace(model, origin, dir, None, opts.cell_inset) {
-                Some(hit) => {
-                    let c = palette.get(hit.index);
-                    let normal = hit.normal;
-                    let ndl = dot(normal, light).max(0.0);
-                    let f = opts.ambient + (1.0 - opts.ambient) * ndl;
-                    let s = |v: u8| (v as f32 * f).round().clamp(0.0, 255.0) as u8;
-                    [s(c.r), s(c.g), s(c.b), 255]
-                }
-                None => match (opts.ground_color, dir[2] < -0.001) {
-                    (Some(g), true) => {
-                        let t = -origin[2] / dir[2];
-                        if t > 0.0 {
-                            let px = origin[0] + dir[0] * t;
-                            let py = origin[1] + dir[1] * t;
-                            let on_grid = px.fract().abs() < 0.04
-                                || px.fract() > 0.96
-                                || py.fract().abs() < 0.04
-                                || py.fract() > 0.96;
-                            let f = if on_grid { 0.62 } else { 1.0 };
-                            let s = |v: u8| (v as f32 * f).round() as u8;
-                            [s(g[0]), s(g[1]), s(g[2]), 255]
-                        } else {
-                            opts.background
-                        }
-                    }
-                    _ => opts.background,
-                },
-            };
-            let o = ((py * width + px) * 4) as usize;
-            rgba[o..o + 4].copy_from_slice(&pixel);
-        }
-    }
-    Frame {
-        width,
-        height,
-        rgba,
-    }
-}
-
 /// One raycast hit: occupied cell, its palette index, entry face normal.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
@@ -197,7 +115,19 @@ pub struct Hit {
 
 /// Amanatides–Woo grid traversal returning a [`Hit`] (editor picking).
 pub fn pick_voxel(model: &Model, origin: [f32; 3], dir: [f32; 3]) -> Option<Hit> {
-    trace(model, origin, dir, None, 0.0)
+    trace(model, origin, dir, None, 0.0, None)
+}
+
+/// Sparse-volume pick: identical result to [`pick_voxel`] (with an
+/// optional excluded cell), skipping wholly empty 8³ blocks.
+pub fn pick_voxel_sparse(
+    model: &Model,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    exclude: Option<[i32; 3]>,
+    grid: &SparseGrid,
+) -> Option<Hit> {
+    trace(model, origin, dir, exclude, 0.0, Some(grid))
 }
 
 /// Like [`pick_voxel`] but ignores one cell — used by the path tracer
@@ -208,15 +138,16 @@ pub fn pick_voxel_excluding(
     dir: [f32; 3],
     exclude: [i32; 3],
 ) -> Option<Hit> {
-    trace(model, origin, dir, Some(exclude), 0.0)
+    trace(model, origin, dir, Some(exclude), 0.0, None)
 }
 
-fn trace(
+pub(super) fn trace(
     model: &Model,
     origin: [f32; 3],
     dir: [f32; 3],
     exclude: Option<[i32; 3]>,
     inset: f32,
+    grid: Option<&SparseGrid>,
 ) -> Option<Hit> {
     let size = model.size();
     let mut cell = [
@@ -254,6 +185,58 @@ fn trace(
     let mut last_axis = 2usize;
     let mut cur_t = 0.0f32;
     for _ in 0..(size[0] + size[1] + size[2]) as usize * 3 + 8 {
+        if let Some(g) = grid {
+            if inside(cell) && !g.block_occupied(cell) {
+                // Jump to the first cell beyond this empty block:
+                // slab exit along the ray, then re-derive the cell
+                // and per-axis boundary distances from the new cell.
+                let b = SparseGrid::BLOCK;
+                let blo = [
+                    cell[0].div_euclid(b) * b,
+                    cell[1].div_euclid(b) * b,
+                    cell[2].div_euclid(b) * b,
+                ];
+                let mut t_exit = f32::INFINITY;
+                let mut exit_axis = 2usize;
+                for a in 0..3 {
+                    if dir[a].abs() <= f32::EPSILON {
+                        continue;
+                    }
+                    let face = if step[a] > 0 {
+                        (blo[a] + b) as f32
+                    } else {
+                        blo[a] as f32
+                    };
+                    let t = (face - origin[a]) / dir[a];
+                    if t < t_exit {
+                        t_exit = t;
+                        exit_axis = a;
+                    }
+                }
+                if !t_exit.is_finite() {
+                    return None;
+                }
+                cur_t = t_exit.max(cur_t);
+                let jump_t = cur_t + 1e-4;
+                cell = [
+                    (origin[0] + dir[0] * jump_t).floor() as i32,
+                    (origin[1] + dir[1] * jump_t).floor() as i32,
+                    (origin[2] + dir[2] * jump_t).floor() as i32,
+                ];
+                for a in 0..3 {
+                    if dir[a].abs() > f32::EPSILON {
+                        let boundary = if step[a] > 0 {
+                            cell[a] as f32 + 1.0
+                        } else {
+                            cell[a] as f32
+                        };
+                        t_max[a] = (boundary - origin[a]) / dir[a];
+                    }
+                }
+                last_axis = exit_axis;
+                continue;
+            }
+        }
         if inside(cell) && exclude != Some(cell) {
             if let Ok(idx) = model.get(cell[0] as u32, cell[1] as u32, cell[2] as u32) {
                 if idx != 0 && inset > 0.0 {

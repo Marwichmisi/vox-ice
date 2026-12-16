@@ -148,7 +148,9 @@ impl VoxIceApp {
             });
             if ke4 {
                 self.pt_edge = !self.pt_edge;
-            } else if kg4 || ku4 {
+            } else if kg4 {
+                self.pt_grid = !self.pt_grid;
+            } else if ku4 {
                 self.pt_ground = !self.pt_ground;
             } else if kw4 {
                 self.pt_sun = !self.pt_sun;

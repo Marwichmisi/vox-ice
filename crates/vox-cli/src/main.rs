@@ -122,6 +122,49 @@ enum Cmd {
         /// perspective | stereographic | panorama
         #[arg(long, default_value = "perspective")]
         proj: String,
+        /// Sun elevation in degrees (-85..85).
+        #[arg(long, default_value_t = 55.2)]
+        sun_pitch: f32,
+        /// Sun azimuth in degrees.
+        #[arg(long, default_value_t = -142.1)]
+        sun_yaw: f32,
+        /// Sun disc angular radius in degrees (area light for MIS).
+        #[arg(long, default_value_t = 2.14)]
+        sun_radius: f32,
+        /// Disable the directional sun.
+        #[arg(long)]
+        no_sun: bool,
+        /// gradient | uniform | atmosphere
+        #[arg(long, default_value = "gradient")]
+        sky: String,
+        /// Total path bounce budget.
+        #[arg(long, default_value_t = 4)]
+        bounces: u32,
+        /// Diffuse-only bounce budget (default: unlimited).
+        #[arg(long)]
+        diffuse_bounces: Option<u32>,
+        /// Specular-only bounce budget (default: unlimited).
+        #[arg(long)]
+        specular_bounces: Option<u32>,
+        /// Scatter-only bounce budget (default: unlimited).
+        #[arg(long)]
+        scatter_bounces: Option<u32>,
+        /// Sparse-volume traversal (identical image, faster).
+        #[arg(long)]
+        sparse: bool,
+        /// Translucent (glass-attenuated) shadows.
+        #[arg(long)]
+        translucent: bool,
+        /// Hide the ground plane.
+        #[arg(long)]
+        no_ground: bool,
+        /// Hide ground grid lines (ground plane still shaded).
+        #[arg(long)]
+        no_ground_grid: bool,
+        /// OIDN plugin name/path (e.g. intel_oidn) run after HDR
+        /// accumulation; falls back to the bilateral approximation.
+        #[arg(long)]
+        denoise_plugin: Option<String>,
     },
     /// Render a deterministic preview of the first model to PNG.
     RenderPreview {

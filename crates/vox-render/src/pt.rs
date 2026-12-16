@@ -13,11 +13,14 @@
 
 use vox_core::{Material, Model, Palette};
 
+mod film;
 mod trace;
+
+pub use film::apply_film;
 
 use crate::raycast::Camera;
 use crate::Frame;
-use trace::{add, cross, dot, norm, scale, sub, trace_path, Rng};
+use trace::{add, cross, dot, norm, scale, sub, trace_path, Rng, TraceScene};
 
 /// Equirectangular environment map (from a Radiance `.hdr` decode).
 #[derive(Clone, Debug)]
@@ -49,10 +52,35 @@ pub enum ProjMode {
     Panorama,
 }
 
+/// Procedural sky model for miss rays (IBL overrides when set).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SkyMode {
+    #[default]
+    Gradient,
+    Uniform,
+    Atmosphere,
+}
+
 #[derive(Clone, Debug)]
 pub struct PtOpts {
     pub spp: u32,
     pub bounces: u32,
+    /// Per-lobe bounce budgets (u32::MAX = governed only by
+    /// `bounces`): diffuse / specular (metal+glass) / scatter.
+    pub diffuse_bounces: u32,
+    pub specular_bounces: u32,
+    pub scatter_bounces: u32,
+    /// Sun disc angular radius in degrees (disc + MIS solid angle).
+    pub sun_radius_deg: f32,
+    pub sky_mode: SkyMode,
+    /// Grid lines on the ground plane (requires `ground`).
+    pub ground_grid: bool,
+    /// Constant ambient fill on diffuse hits (0 = off).
+    pub ambient: f32,
+    /// Shadow rays attenuate through glass instead of binary block.
+    pub translucent_shadow: bool,
+    /// Sparse-volume block skipping in traversal (identical image).
+    pub sparse_volume: bool,
     pub seed: u64,
     pub sky_top: [f32; 3],
     pub sky_bottom: [f32; 3],
@@ -99,6 +127,15 @@ impl Default for PtOpts {
         Self {
             spp: 16,
             bounces: 4,
+            diffuse_bounces: u32::MAX,
+            specular_bounces: u32::MAX,
+            scatter_bounces: u32::MAX,
+            sun_radius_deg: 2.14,
+            sky_mode: SkyMode::Gradient,
+            ground_grid: true,
+            ambient: 0.0,
+            translucent_shadow: false,
+            sparse_volume: false,
             seed: 0xC0FFEE,
             sky_top: [0.35, 0.55, 0.85],
             sky_bottom: [0.75, 0.78, 0.80],
@@ -129,9 +166,12 @@ impl Default for PtOpts {
     }
 }
 
-/// Render with the CPU path tracer. Materials are indexed by palette
+/// Render with the CPU path tracer into linear HDR RGBA samples
+/// (pre-film; alpha is 0/1 float). Materials are indexed by palette
 /// index (materials[i] belongs to palette index i+1, matching `.vox`).
-pub fn render_path(
+/// Progressive accumulation in the editor accumulates this buffer
+/// directly, avoiding 8-bit requantization per pass.
+pub fn render_path_hdr(
     model: &Model,
     palette: &Palette,
     materials: &[Material],
@@ -139,7 +179,7 @@ pub fn render_path(
     width: u32,
     height: u32,
     opts: &PtOpts,
-) -> Frame {
+) -> Vec<[f32; 4]> {
     let forward = norm(sub(cam.target, cam.eye));
     let up_world = if forward[2].abs() > 0.99 {
         [0.0, 1.0, 0.0]
@@ -149,7 +189,10 @@ pub fn render_path(
     let right = norm(cross(forward, up_world));
     let up = cross(right, forward);
     let aspect = width as f32 / height.max(1) as f32;
-    let tan_half = (cam.fov_degrees.to_radians() / 2.0).tan();
+    let tan_half = (cam.fov_degrees.clamp(1.0, 359.0).to_radians() / 2.0).tan();
+    let sparse_grid = opts
+        .sparse_volume
+        .then(|| crate::raycast::SparseGrid::build(model));
     let spp = opts.spp.max(1);
     let focus_dist = opts.focus_distance.unwrap_or_else(|| {
         let d = sub(cam.target, cam.eye);
@@ -235,8 +278,14 @@ pub fn render_path(
                 } else {
                     (cam.eye, dir0)
                 };
-                let (col, hit_any) =
-                    trace_path(model, palette, materials, origin, dir, opts, &mut rng);
+                let scene = TraceScene {
+                    model,
+                    palette,
+                    materials,
+                    opts,
+                    sparse: sparse_grid.as_ref(),
+                };
+                let (col, hit_any) = trace_path(&scene, origin, dir, &mut rng);
                 acc = add(acc, col);
                 any_hit |= hit_any;
             }
@@ -326,47 +375,25 @@ pub fn render_path(
             ];
         }
     }
-    let mut rgba = vec![0u8; (width * height * 4) as usize];
-    let aces = |v: f32| -> f32 {
-        let x = v.max(0.0);
-        (x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
-    };
-    for (i, c0) in lin.iter().enumerate() {
-        let (px, py) = ((i as u32) % width.max(1), (i as u32) / width.max(1));
-        let ndc_x = 2.0 * (px as f32 + 0.5) / width.max(1) as f32 - 1.0;
-        let ndc_y = 1.0 - 2.0 * (py as f32 + 0.5) / height.max(1) as f32;
-        let vig = 1.0 - opts.vignette * ((ndc_x * ndc_x + ndc_y * ndc_y) / 2.0).clamp(0.0, 1.0);
-        let mut c = [
-            c0[0] * opts.expo * vig,
-            c0[1] * opts.expo * vig,
-            c0[2] * opts.expo * vig,
-        ];
-        if opts.clamp > 0.0 {
-            let lum = c[0].max(c[1]).max(c[2]);
-            if lum > opts.clamp {
-                let s = opts.clamp / lum;
-                c = [c[0] * s, c[1] * s, c[2] * s];
-            }
-        }
-        let to_u8 = |v: f32| -> u8 {
-            if opts.aces {
-                (aces(v) * 255.0).round() as u8
-            } else {
-                (v.max(0.0).powf(1.0 / opts.gamma.max(0.1)) * 255.0)
-                    .round()
-                    .clamp(0.0, 255.0) as u8
-            }
-        };
-        rgba[i * 4] = to_u8(c[0]);
-        rgba[i * 4 + 1] = to_u8(c[1]);
-        rgba[i * 4 + 2] = to_u8(c[2]);
-        rgba[i * 4 + 3] = alphas[i];
+    let mut hdr = vec![[0.0f32; 4]; (width * height) as usize];
+    for i in 0..(width * height) as usize {
+        hdr[i] = [lin[i][0], lin[i][1], lin[i][2], alphas[i] as f32 / 255.0];
     }
-    Frame {
-        width,
-        height,
-        rgba,
-    }
+    hdr
+}
+
+/// Full path-traced render: HDR accumulation + film.
+pub fn render_path(
+    model: &Model,
+    palette: &Palette,
+    materials: &[Material],
+    cam: &Camera,
+    width: u32,
+    height: u32,
+    opts: &PtOpts,
+) -> Frame {
+    let hdr = render_path_hdr(model, palette, materials, cam, width, height, opts);
+    apply_film(&hdr, width, height, opts)
 }
 
 #[cfg(test)]
