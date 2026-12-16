@@ -33,9 +33,15 @@ impl eframe::App for VoxIceApp {
         self.load_icons(ui.ctx());
         self.sync_from_selection();
         // Animation playback advance (UI-time only; core stays deterministic).
-        let anim_count = vox_core::scene::parse_scene(&self.doc.raw_chunks)
-            .map(|g| vox_core::world::animation_models(&g).len())
-            .unwrap_or(0);
+        let (anim_count, anim_loop) = vox_core::scene::parse_scene(&self.doc.raw_chunks)
+            .map(|g| {
+                let count = vox_core::world::animation_models(&g).len();
+                let looping = g.nodes.iter().any(|n| {
+                    matches!(n, vox_core::scene::Node::Shape { attrs, .. } if vox_core::scene::dict_get(attrs, "_loop") == Some("1"))
+                });
+                (count, looping)
+            })
+            .unwrap_or((0, true));
         if self.anim_playing && anim_count > 0 {
             let interval_ms = (120.0 / self.anim_speed.max(0.05)) as u128;
             let (lo, hi) = self
@@ -52,11 +58,16 @@ impl eframe::App for VoxIceApp {
                 .map(|t| now.duration_since(t).as_millis() >= interval_ms)
                 .unwrap_or(true)
             {
-                self.anim_frame = if self.anim_frame >= hi {
-                    lo
+                if self.anim_frame >= hi && !anim_loop {
+                    // _loop = 0: playback stops at the last frame.
+                    self.anim_playing = false;
                 } else {
-                    self.anim_frame + 1
-                };
+                    self.anim_frame = if self.anim_frame >= hi {
+                        lo
+                    } else {
+                        self.anim_frame + 1
+                    };
+                }
                 self.last_anim = Some(now);
             }
             ui.ctx()
@@ -70,11 +81,7 @@ impl eframe::App for VoxIceApp {
                 .map(|t| now.duration_since(t).as_secs() >= 60)
                 .unwrap_or(true);
             if due {
-                let target = self
-                    .current_path
-                    .as_ref()
-                    .and_then(|p| p.parent().map(|d| d.join("autosave.vox")))
-                    .unwrap_or_else(|| PathBuf::from("autosave.vox"));
+                let target = self.autosave_path();
                 if let Some(bytes) = self.doc_bytes_for(&target) {
                     if std::fs::write(&target, bytes).is_ok() {
                         self.last_autosave = Some(now);

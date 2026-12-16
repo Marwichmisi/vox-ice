@@ -15,6 +15,21 @@ impl VoxIceApp {
                         }
                     });
                 }
+                ui.horizontal(|ui| {
+                    if ui.button("Expand All").clicked() {
+                        self.collapsed_groups.clear();
+                    }
+                    if ui.button("Collapse All").clicked() {
+                        self.collapsed_groups = graph
+                            .nodes
+                            .iter()
+                            .filter_map(|n| match n {
+                                vox_core::scene::Node::Group { id, .. } => Some(*id),
+                                _ => None,
+                            })
+                            .collect();
+                    }
+                });
                 egui::ScrollArea::vertical()
                     .max_height(150.0)
                     .show(ui, |ui| {
@@ -172,6 +187,14 @@ impl VoxIceApp {
                             );
                             if resp.drag_stopped() {
                                 changed = true;
+                            }
+                            // Per-axis reset (reference `set opos_x 0`).
+                            if ui.small_button("0").clicked() {
+                                self.pos_buf[axis] = 0;
+                                let t = self.pos_buf;
+                                self.apply_scene_op("Set position", |g| {
+                                    vox_core::world::set_transform_translation(g, id, t)
+                                });
                             }
                         }
                         if changed {

@@ -16,8 +16,8 @@ pub use anim::{
 };
 pub use boolean::{boolean_models, BoolOp};
 pub use layers::{
-    ensure_layers, rename_layer, set_layer_color, set_layer_hidden, sort_layers_by_name,
-    transforms_on_layer,
+    ensure_layers, hidden_shape_ids, rename_layer, set_layer_color, set_layer_hidden,
+    sort_layers_by_name, transforms_on_layer,
 };
 pub use transforms::{
     align_transform, align_transform_axis, flip_transform, matmul, move_transform, quarter_turn,

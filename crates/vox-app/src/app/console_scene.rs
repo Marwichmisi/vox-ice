@@ -28,6 +28,7 @@ impl VoxIceApp {
                     &vox_formats::mesh::MeshOptions {
                         scale: self.prefs.mesh_scale,
                         merge_faces: self.prefs.merge_faces,
+                        cw: self.prefs.io_cw,
                         ..Default::default()
                     },
                 );
@@ -51,6 +52,7 @@ impl VoxIceApp {
                     &vox_formats::mesh::MeshOptions {
                         scale: self.prefs.mesh_scale,
                         merge_faces: self.prefs.merge_faces,
+                        cw: self.prefs.io_cw,
                         ..Default::default()
                     },
                 );
@@ -64,6 +66,7 @@ impl VoxIceApp {
                     &vox_formats::mesh::MeshOptions {
                         scale: self.prefs.mesh_scale,
                         merge_faces: self.prefs.merge_faces,
+                        cw: self.prefs.io_cw,
                         ..Default::default()
                     },
                 );
@@ -73,6 +76,7 @@ impl VoxIceApp {
             "mc" => {
                 let opts = vox_formats::mesh::MeshOptions {
                     y_up: false,
+                    cw: self.prefs.io_cw,
                     ..Default::default()
                 };
                 let ply = vox_formats::mc::export_mc_ply(&model, &self.doc.palette, &opts);

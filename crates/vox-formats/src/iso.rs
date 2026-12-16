@@ -243,7 +243,7 @@ impl Painter<'_> {
     /// The right/top-right loops use `v.bx + i` (extra east column,
     /// matching the `v.bx+B` black edge writes and the `+outline`
     /// canvas slack); the left loops use `v.bx - i` (extra centre
-    /// column). Confidence [M] per the report.
+    /// column). All conditions confirmed [H] in `10-rea-m-confidence.md`.
     fn faces_outline(&mut self, d: &Dense, v: VoxCtx) {
         let (b, c) = (self.p.b, self.p.c);
         if !v.occ(d, 0, -1, 0) {

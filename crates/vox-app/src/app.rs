@@ -323,10 +323,29 @@ impl Default for VoxIceApp {
         // Convenience for screenshots/packaging demos: VOX_ICE_OPEN=/path/to/file.vox
         if let Ok(p) = std::env::var("VOX_ICE_OPEN") {
             app.load_from(std::path::Path::new(&p));
-        } else if std::path::Path::new("autosave.vox").exists() {
-            // Crash recovery (P-05): offer the autosave from a previous session.
-            app.load_from(std::path::Path::new("autosave.vox"));
-            app.status = "recovered autosave.vox — Save to keep, delete the file to dismiss".into();
+        } else {
+            // Crash recovery (P-05): newest autosave among cwd,
+            // workspace and export dirs (write side uses the
+            // project folder, which startup cannot know yet).
+            let mut candidates: Vec<PathBuf> = vec![PathBuf::from("autosave.vox")];
+            for dir in [&app.prefs.workspace_dir, &app.prefs.export_dir] {
+                candidates.push(PathBuf::from(dir).join("autosave.vox"));
+            }
+            let newest = candidates.iter().filter(|p| p.exists()).max_by_key(|p| {
+                p.metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+            });
+            if let Some(found) = newest.cloned() {
+                app.load_from(&found);
+                // Ctrl+S must not silently overwrite the autosave:
+                // keep the recovered doc unnamed (Save As prompts).
+                app.current_path = None;
+                app.status = format!(
+                    "recovered {} — Ctrl+Shift+S (Save As) to keep, Ctrl+P to discard",
+                    found.display()
+                );
+            }
         }
         app
     }

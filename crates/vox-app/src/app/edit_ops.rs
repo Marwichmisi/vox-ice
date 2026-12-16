@@ -246,7 +246,12 @@ impl VoxIceApp {
     /// Apply edits plus their mirror images across enabled mirror
     /// planes (reference Mirror 1/2/3), as one journaled command.
     pub(super) fn apply_edit_mirrored(&mut self, midx: usize, edits: Vec<VoxelEdit>) {
-        if !(self.mirror_x || self.mirror_y || self.mirror_z) {
+        // REA 09 §3: CPU mirror application uses `mirror & ~axis`
+        // per axis — an enabled axis suppresses mirroring there.
+        let mx = self.mirror_x && !self.axis_x;
+        let my = self.mirror_y && !self.axis_y;
+        let mz = self.mirror_z && !self.axis_z;
+        if !(mx || my || mz) {
             self.apply_edit(midx, edits);
             return;
         }
@@ -257,10 +262,7 @@ impl VoxIceApp {
         let s = model.size();
         let mut all = edits.clone();
         for mask in 1..8u8 {
-            if (mask & 1 != 0 && !self.mirror_x)
-                || (mask & 2 != 0 && !self.mirror_y)
-                || (mask & 4 != 0 && !self.mirror_z)
-            {
+            if (mask & 1 != 0 && !mx) || (mask & 2 != 0 && !my) || (mask & 4 != 0 && !mz) {
                 continue;
             }
             for e in &edits {
@@ -317,4 +319,57 @@ impl VoxIceApp {
             Err(e) => self.status = format!("edit refused: {e}"),
         }
     }
+}
+
+/// Axis-mode stamp expansion (REA `11-rea-axis-cpu.md` [H]):
+/// flagged axes extrude the stamp to the full model extent
+/// (bounds reset to `[0, size-1]`), matching the reference
+/// box-fill of full lines/planes. Applied to drag stamps only —
+/// the reference click path passes a zeroed axis vector.
+pub(super) fn axis_expand_edits(
+    edits: Vec<VoxelEdit>,
+    size: [u32; 3],
+    axis: [bool; 3],
+) -> Vec<VoxelEdit> {
+    if !axis.iter().any(|a| *a) {
+        return edits;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<VoxelEdit> = Vec::new();
+    let mut push = |x: u32, y: u32, z: u32, index: u8, out: &mut Vec<VoxelEdit>| {
+        let key = (x as u8, y as u8, z as u8);
+        if seen.insert(key) {
+            out.push(VoxelEdit {
+                x: key.0,
+                y: key.1,
+                z: key.2,
+                index,
+            });
+        }
+    };
+    for e in &edits {
+        let xs: Vec<u32> = if axis[0] {
+            (0..size[0]).collect()
+        } else {
+            vec![e.x as u32]
+        };
+        let ys: Vec<u32> = if axis[1] {
+            (0..size[1]).collect()
+        } else {
+            vec![e.y as u32]
+        };
+        let zs: Vec<u32> = if axis[2] {
+            (0..size[2]).collect()
+        } else {
+            vec![e.z as u32]
+        };
+        for &x in &xs {
+            for &y in &ys {
+                for &z in &zs {
+                    push(x, y, z, e.index, &mut out);
+                }
+            }
+        }
+    }
+    out
 }

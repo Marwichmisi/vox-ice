@@ -191,6 +191,7 @@ impl VoxIceApp {
                     self.apply_scene_op("Nudge object", |g| {
                         vox_core::world::move_transform(g, id, delta)
                     });
+                    self.synced_node = None;
                 }
             }
         }

@@ -1,6 +1,7 @@
 //! Editing operations: picking, brush application, gizmo selection
 //! transforms, patterns and marquee. Split from app.rs (see ADR/files).
 
+use super::edit_ops::axis_expand_edits;
 use super::*;
 
 impl VoxIceApp {
@@ -81,16 +82,26 @@ impl VoxIceApp {
                         self.status = "box: first corner set, click opposite corner".into();
                     }
                     Some(a) => {
-                        let mn = [
+                        let mut mn = [
                             a[0].min(cell[0]) as u8,
                             a[1].min(cell[1]) as u8,
                             a[2].min(cell[2]) as u8,
                         ];
-                        let mx = [
+                        let mut mx = [
                             a[0].max(cell[0]) as u8,
                             a[1].max(cell[1]) as u8,
                             a[2].max(cell[2]) as u8,
                         ];
+                        // Axis flags reset their bounds to the full
+                        // model extent (REA 11 §1 [H]).
+                        let sz = model.size();
+                        for axis in 0..3 {
+                            let on = [self.axis_x, self.axis_y, self.axis_z][axis];
+                            if on {
+                                mn[axis] = 0;
+                                mx[axis] = (sz[axis] - 1) as u8;
+                            }
+                        }
                         let cmd = Command::FillBox {
                             model: midx,
                             min: mn,
@@ -334,6 +345,13 @@ impl VoxIceApp {
                 }
                 stamp([c[0] as u32, c[1] as u32, c[2] as u32], self.selected)
             }
+        };
+        // Axis extrusion applies to drag stamps only (the
+        // reference click path zeroes the axis vector, REA 11).
+        let edits = if dragging {
+            axis_expand_edits(edits, model.size(), [self.axis_x, self.axis_y, self.axis_z])
+        } else {
+            edits
         };
         self.apply_edit_mirrored(midx, edits);
     }

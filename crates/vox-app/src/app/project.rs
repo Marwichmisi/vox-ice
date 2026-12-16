@@ -71,6 +71,11 @@ impl VoxIceApp {
         };
         match std::fs::write(path, &bytes) {
             Ok(()) => {
+                // A successful save supersedes any autosave.
+                let _ = std::fs::remove_file("autosave.vox");
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::remove_file(parent.join("autosave.vox"));
+                }
                 self.current_path = Some(path.to_path_buf());
                 self.path_text = path.display().to_string();
                 self.last_saved_revision = self.doc.revision;
@@ -123,9 +128,20 @@ impl VoxIceApp {
         }
     }
 
+    /// Autosave target: beside the open project, else the cwd.
+    /// Recovery at startup probes this location plus the
+    /// workspace/export dirs, so paths can never diverge again.
+    pub(super) fn autosave_path(&self) -> PathBuf {
+        self.current_path
+            .as_ref()
+            .and_then(|p| p.parent().map(|d| d.join("autosave.vox")))
+            .unwrap_or_else(|| PathBuf::from("autosave.vox"))
+    }
+
     /// Ctrl+P `new`: fresh document, autosave discarded.
     pub(super) fn new_project(&mut self) {
         let _ = std::fs::remove_file("autosave.vox");
+        let _ = std::fs::remove_file(self.autosave_path());
         *self = Self::default();
         self.status = "new document".into();
     }

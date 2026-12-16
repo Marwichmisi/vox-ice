@@ -202,3 +202,33 @@ fn anim_unpack_swap_loop_and_layers() {
     assert!(pos("alpha") < pos("zeta"));
     assert_eq!(transforms_on_layer(&g2, 0), vec![2]);
 }
+
+#[test]
+fn hidden_shape_ids_cover_ancestors_and_layers() {
+    // Structure: root T0 -> G1 -> leaf T2 -> S3 (hidden via T2),
+    // plus a free pair T4 -> S5 on hidden layer 3.
+    let mut g = pack_animation(1, [0, 0, 0]);
+    assert!(hidden_shape_ids(&g).is_empty());
+    set_node_hidden(&mut g, 2, true);
+    assert_eq!(
+        hidden_shape_ids(&g),
+        [3].into_iter().collect::<std::collections::HashSet<_>>()
+    );
+    set_node_hidden(&mut g, 2, false);
+    assert!(hidden_shape_ids(&g).is_empty());
+    // Hidden layer hides its shapes.
+    let t4 = add_object(&mut g, 0, 3, [40, 0, 0]);
+    let shape4 = match g.node(t4) {
+        Some(Node::Transform { child_id, .. }) => *child_id,
+        _ => panic!("leaf must be transform"),
+    };
+    assert!(!hidden_shape_ids(&g).contains(&shape4));
+    assert!(set_layer_hidden(&mut g, 3, true));
+    assert!(hidden_shape_ids(&g).contains(&shape4));
+    assert!(!hidden_shape_ids(&g).contains(&3));
+    // Hidden group hides everything below it.
+    assert!(set_layer_hidden(&mut g, 3, false));
+    set_node_hidden(&mut g, 1, true);
+    let hidden = hidden_shape_ids(&g);
+    assert!(hidden.contains(&3) && hidden.contains(&shape4));
+}

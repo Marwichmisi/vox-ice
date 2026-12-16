@@ -46,7 +46,7 @@ impl Painter<'_> {
                     self.put(v.bx - k, v.by + (k >> 1), BLACK);
                 }
             }
-            if v.occ(d, -1, 1, 1) || !v.occ(d, 0, 1, -1) {
+            if v.occ(d, -1, 1, -1) || !v.occ(d, 0, 1, -1) {
                 self.put(v.bx - b, v.by + a, BLACK);
             }
         }

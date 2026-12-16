@@ -174,3 +174,42 @@ fn console_denoise_reports_plugin_state() {
         app.status
     );
 }
+
+#[test]
+fn axis_expand_extrudes_flagged_axes_only() {
+    use super::edit_ops::axis_expand_edits;
+    let out = axis_expand_edits(vec![edit(1, 2, 3, 7)], [4, 3, 2], [true, false, false]);
+    assert_eq!(out.len(), 4);
+    assert!(out.iter().all(|e| e.y == 2 && e.z == 3 && e.index == 7));
+    let none = axis_expand_edits(vec![edit(1, 2, 3, 7)], [4, 3, 2], [false, false, false]);
+    assert_eq!(none.len(), 1);
+    // Overlapping lines dedupe.
+    let dup = axis_expand_edits(
+        vec![edit(1, 2, 3, 7), edit(2, 2, 3, 7)],
+        [4, 3, 2],
+        [true, false, false],
+    );
+    assert_eq!(dup.len(), 4);
+}
+
+#[test]
+fn axis_suppresses_mirror_on_same_axis() {
+    let mut app = VoxIceApp::default();
+    app.mirror_x = true;
+    app.axis_x = true;
+    app.apply_edit_mirrored(0, vec![edit(1, 2, 3, 7)]);
+    assert_eq!(app.doc.models[0].get(1, 2, 3).unwrap(), 7);
+    assert_eq!(
+        app.doc.models[0].get(30, 2, 3).unwrap(),
+        0,
+        "mirror & ~axis"
+    );
+}
+
+#[test]
+fn autosave_path_follows_project_folder() {
+    let mut app = VoxIceApp::default();
+    assert_eq!(app.autosave_path(), PathBuf::from("autosave.vox"));
+    app.current_path = Some(PathBuf::from("/tmp/proj/scene.vox"));
+    assert_eq!(app.autosave_path(), PathBuf::from("/tmp/proj/autosave.vox"));
+}

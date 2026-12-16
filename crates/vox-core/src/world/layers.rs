@@ -69,3 +69,57 @@ pub fn transforms_on_layer(graph: &SceneGraph, layer_id: i32) -> Vec<i32> {
         })
         .collect()
 }
+
+/// Shape node ids that are effectively hidden: the shape itself,
+/// any ancestor (transform/group), or the assigned layer carries
+/// `_hidden = 1`. The viewport and picking skip these shapes.
+pub fn hidden_shape_ids(graph: &SceneGraph) -> std::collections::HashSet<i32> {
+    use std::collections::{HashMap, HashSet};
+    let mut parent: HashMap<i32, i32> = HashMap::new();
+    for n in &graph.nodes {
+        match n {
+            Node::Group { id, children, .. } => {
+                for c in children {
+                    parent.insert(*c, *id);
+                }
+            }
+            Node::Transform { id, child_id, .. } => {
+                parent.insert(*child_id, *id);
+            }
+            Node::Shape { .. } => {}
+        }
+    }
+    let layer_hidden = |layer_id: i32| -> bool {
+        layer_id >= 0
+            && graph
+                .layers
+                .iter()
+                .find(|l| l.id == layer_id)
+                .map(|l| l.is_hidden())
+                .unwrap_or(false)
+    };
+    let mut hidden: HashSet<i32> = HashSet::new();
+    for n in &graph.nodes {
+        let Node::Shape { id, .. } = n else { continue };
+        let mut cur = *id;
+        let mut seen: HashSet<i32> = HashSet::new();
+        while seen.insert(cur) {
+            let Some(node) = graph.node(cur) else { break };
+            if node.is_hidden() {
+                hidden.insert(*id);
+                break;
+            }
+            if let Node::Transform { layer_id, .. } = node {
+                if layer_hidden(*layer_id) {
+                    hidden.insert(*id);
+                    break;
+                }
+            }
+            match parent.get(&cur) {
+                Some(p) => cur = *p,
+                None => break,
+            }
+        }
+    }
+    hidden
+}

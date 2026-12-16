@@ -323,7 +323,19 @@ pub fn paint_scene(
         paint_model(ui, rect, first, &doc.palette, cam, popts);
         return;
     }
-    let b = scene_basis(cam, rect, doc, &graph);
+    // Hidden shapes (self/ancestor/layer _hidden) are neither
+    // drawn nor framing the view.
+    let hidden = vox_core::world::hidden_shape_ids(&graph);
+    let basis_graph;
+    let graph_ref = if hidden.is_empty() {
+        &graph
+    } else {
+        let mut filtered = graph.clone();
+        filtered.nodes.retain(|n| !hidden.contains(&n.id()));
+        basis_graph = filtered;
+        &basis_graph
+    };
+    let b = scene_basis(cam, rect, doc, graph_ref);
     // child node id -> (rotation, translation) of its parent transform.
     let mut by_child: std::collections::HashMap<i32, ([[i32; 3]; 3], [i32; 3])> =
         std::collections::HashMap::new();
@@ -346,6 +358,9 @@ pub fn paint_scene(
     let mut faces = Vec::new();
     for n in &graph.nodes {
         if let vox_core::scene::Node::Shape { id, models, .. } = n {
+            if hidden.contains(id) {
+                continue;
+            }
             // Animation entry for the requested frame, else first entry.
             let entry = frame
                 .and_then(|f| {

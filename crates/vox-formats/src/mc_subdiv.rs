@@ -12,15 +12,16 @@
 //! edges. Every emitted vertex is soup-duplicated with its triangle's
 //! colour; nothing is interpolated in colour.
 //!
-//! Confidence notes (§3.4 of the report): the mono n=5/n=6 fan helper
-//! (`0x1400a0dd0`) passes extra points via stack args, so its exact
-//! point order is only [M]. We use the documented emit shape —
-//! n=5: ear `(v0,v1,v4)` plus the quad `(v1,v2,v3,v4)` triangulated
-//! on its shortest diagonal; n=6: fan from `v0` (4 triangles). The
-//! n=3 degenerate-dot guard (`0.001`) and the n=6 mono rotation tests
-//! are omitted: the centroid fan and the `v0` fan are used
-//! unconditionally, which coincides with the reference on all
-//! non-degenerate polygons.
+//! The mono fan helper (`0x1400a0dd0`), n=5/n=6 mono emitters and
+//! n=4 alternating endpoint pairings were re-verified at assembly
+//! level in `docs/reverse/10-rea-m-confidence.md` (all [H]): the
+//! helper rotates its quad iff `argmin(|p3-p2|) <= argmin(|p1-p0|)`
+//! (component argmin, ties to the lower index); n=6 selects a
+//! cyclic rotation by the 0.001 opposite-sum/z-tests, then calls
+//! the helper on `(w0,w1,w2,w3)` and `(w3,w4,w5,w0)`. The n=3
+//! degenerate-dot guard (`0.001`) of the multi-colour branch is
+//! still omitted: the centroid fan is used unconditionally, which
+//! coincides with the reference on all non-degenerate polygons.
 
 /// One polygon vertex: cell-local position (components in {0, ½, 1})
 /// and wrapping-sum colour index (§3.1).
@@ -91,30 +92,36 @@ fn quad_fixed(out: &mut Vec<PolyTri>, q: [PolyVertex; 4]) {
     ]);
 }
 
-/// Quad triangulated on its shortest diagonal (the documented
-/// behaviour of the mono fan helper `0x1400a0dd0`, §3.4).
-fn quad_shortest(out: &mut Vec<PolyTri>, q: [PolyVertex; 4]) {
-    let d02: f32 = [0, 1, 2]
-        .iter()
-        .map(|&i| (q[2].pos[i] - q[0].pos[i]).powi(2))
-        .sum();
-    let d13: f32 = [0, 1, 2]
-        .iter()
-        .map(|&i| (q[3].pos[i] - q[1].pos[i]).powi(2))
-        .sum();
-    if d02 <= d13 {
-        quad_fixed(out, q);
+/// Component argmin with ties to the lower index (REA 10 §2.2:
+/// `CMOVBE` chains in `0x1400a0dd0`).
+fn argmin3(d: [f32; 3]) -> u32 {
+    if d[0] <= d[1] && d[0] <= d[2] {
+        0
+    } else if d[1] <= d[2] {
+        1
     } else {
-        out.push([
-            pv(q[0].pos, q[0].col),
-            pv(q[1].pos, q[1].col),
-            pv(q[3].pos, q[3].col),
-        ]);
-        out.push([
-            pv(q[1].pos, q[1].col),
-            pv(q[2].pos, q[2].col),
-            pv(q[3].pos, q[3].col),
-        ]);
+        2
+    }
+}
+
+fn abs_diff(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        (a[0] - b[0]).abs(),
+        (a[1] - b[1]).abs(),
+        (a[2] - b[2]).abs(),
+    ]
+}
+
+/// Mono fan helper (`0x1400a0dd0`, REA 10 §2.2 [H]): rotates the
+/// quad to `(p3,p0,p1,p2)` iff `argmin(|p3-p2|) <= argmin(|p1-p0|)`,
+/// then tail-calls the fixed quad helper.
+fn mono_fan(out: &mut Vec<PolyTri>, q: [PolyVertex; 4]) {
+    let a_edge = abs_diff(q[1].pos, q[0].pos);
+    let b_edge = abs_diff(q[3].pos, q[2].pos);
+    if argmin3(b_edge) <= argmin3(a_edge) {
+        quad_fixed(out, [q[3], q[0], q[1], q[2]]);
+    } else {
+        quad_fixed(out, q);
     }
 }
 
@@ -148,14 +155,14 @@ fn alternating_quad(out: &mut Vec<PolyTri>, v: &[PolyVertex], mask: u32) {
         quad_fixed(
             out,
             [
-                PolyVertex {
-                    pos: m12,
-                    col: v[2].col,
-                },
                 v[2],
                 v[3],
                 PolyVertex {
                     pos: m30,
+                    col: v[2].col,
+                },
+                PolyVertex {
+                    pos: m12,
                     col: v[2].col,
                 },
             ],
@@ -167,30 +174,30 @@ fn alternating_quad(out: &mut Vec<PolyTri>, v: &[PolyVertex], mask: u32) {
         quad_fixed(
             out,
             [
-                v[0],
-                PolyVertex {
-                    pos: m01,
-                    col: v[0].col,
-                },
-                PolyVertex {
-                    pos: m23,
-                    col: v[0].col,
-                },
-                v[3],
-            ],
-        );
-        quad_fixed(
-            out,
-            [
-                PolyVertex {
-                    pos: m01,
-                    col: v[1].col,
-                },
                 v[1],
                 v[2],
                 PolyVertex {
                     pos: m23,
                     col: v[1].col,
+                },
+                PolyVertex {
+                    pos: m01,
+                    col: v[1].col,
+                },
+            ],
+        );
+        quad_fixed(
+            out,
+            [
+                v[3],
+                v[0],
+                PolyVertex {
+                    pos: m01,
+                    col: v[3].col,
+                },
+                PolyVertex {
+                    pos: m23,
+                    col: v[3].col,
                 },
             ],
         );
@@ -212,10 +219,39 @@ pub(crate) fn subdivide(verts: &[PolyVertex]) -> Vec<PolyTri> {
             4 => quad_fixed(&mut out, [verts[0], verts[1], verts[2], verts[3]]),
             5 => {
                 tri(&mut out, verts[0], verts[1], verts[4]);
-                quad_shortest(&mut out, [verts[1], verts[2], verts[3], verts[4]]);
+                mono_fan(&mut out, [verts[1], verts[2], verts[3], verts[4]]);
+            }
+            6 => {
+                // REA 10 §2.4 [H]: opposite-sum test, then cyclic
+                // rotation by the z-tests, then two helper calls.
+                let v: [PolyVertex; 6] =
+                    [verts[0], verts[1], verts[2], verts[3], verts[4], verts[5]];
+                let s1 = [
+                    v[1].pos[0] + v[4].pos[0],
+                    v[1].pos[1] + v[4].pos[1],
+                    v[1].pos[2] + v[4].pos[2],
+                ];
+                let s0 = [
+                    v[0].pos[0] + v[3].pos[0],
+                    v[0].pos[1] + v[3].pos[1],
+                    v[0].pos[2] + v[3].pos[2],
+                ];
+                let w: [PolyVertex; 6] = if s0.iter().zip(&s1).any(|(a, b)| (a - b).abs() > 0.001) {
+                    v
+                } else if (v[2].pos[2] - v[1].pos[2]).abs() >= 0.001 {
+                    if (v[3].pos[2] - v[2].pos[2]).abs() >= 0.001 {
+                        [v[5], v[0], v[1], v[2], v[3], v[4]]
+                    } else {
+                        [v[1], v[2], v[3], v[4], v[5], v[0]]
+                    }
+                } else {
+                    v
+                };
+                mono_fan(&mut out, [w[0], w[1], w[2], w[3]]);
+                mono_fan(&mut out, [w[3], w[4], w[5], w[0]]);
             }
             _ => {
-                // n=6 (and any larger): fan from v0, n-2 triangles.
+                // n > 6 does not occur in the MC table; fan from v0.
                 for i in 1..n - 1 {
                     tri(&mut out, verts[0], verts[i], verts[i + 1]);
                 }
@@ -304,7 +340,7 @@ mod tests {
         ];
         assert_eq!(subdivide(&penta).len(), 3, "n=5 mono: ear + quad");
         let hexa: Vec<_> = (0..6).map(|i| v(i as f32 * 0.1, 0.0, 0.0, 7)).collect();
-        assert_eq!(subdivide(&hexa).len(), 4, "n=6 mono: fan from v0");
+        assert_eq!(subdivide(&hexa).len(), 4, "n=6 mono: two helper quads");
     }
 
     #[test]
@@ -370,5 +406,71 @@ mod tests {
         let out6 = subdivide(&hexa);
         assert_eq!(out6.len(), 12);
         assert!(out6.iter().all(|t| t[0].0 == [0.5, 0.5, 0.5]));
+    }
+
+    #[test]
+    fn mono_fan_argmin_rotation_rule() {
+        // REA 10 §2.2 [H]: rotate iff argmin(|p3-p2|) <= argmin(|p1-p0|).
+        assert_eq!(argmin3([0.1, 0.1, 0.2]), 0, "tie -> lower index");
+        assert_eq!(argmin3([0.3, 0.1, 0.1]), 1);
+        assert_eq!(argmin3([0.3, 0.2, 0.1]), 2);
+        // Default branch (iA=0 < iB=2): (p0,p1,p2),(p0,p2,p3).
+        let q = [
+            v(0.0, 0.0, 0.0, 7),
+            v(0.1, 1.0, 1.0, 7),
+            v(1.0, 0.0, 0.0, 7),
+            v(2.0, 1.0, 0.1, 7),
+        ];
+        let mut out = Vec::new();
+        mono_fan(&mut out, q);
+        assert_eq!(out[0][0].0, q[0].pos);
+        assert_eq!(out[0][2].0, q[2].pos);
+        assert_eq!(out[1][2].0, q[3].pos);
+        // Rotated branch (iB=1 <= iA=1): (p3,p0,p1),(p3,p1,p2).
+        let q = [
+            v(0.0, 0.0, 0.0, 7),
+            v(1.0, 0.1, 0.0, 7),
+            v(1.0, 1.0, 0.0, 7),
+            v(0.9, 1.0, 0.0, 7),
+        ];
+        let mut out = Vec::new();
+        mono_fan(&mut out, q);
+        assert_eq!(out[0][0].0, q[3].pos, "rotated quad starts at p3");
+        assert_eq!(out[0][1].0, q[0].pos);
+        assert_eq!(out[0][2].0, q[1].pos);
+        assert_eq!(out[1][0].0, q[3].pos);
+        assert_eq!(out[1][2].0, q[2].pos);
+    }
+
+    #[test]
+    fn n6_mono_hexagon_identity_and_shift() {
+        // Regular hexagon, opposite sums equal, z flat -> identity
+        // rotation; two helper quads tile the hexagon (area 3*sqrt(3)/2).
+        let hex = |zs: [f32; 6]| -> Vec<PolyVertex> {
+            (0..6)
+                .map(|i| {
+                    let a = std::f32::consts::PI / 3.0 * i as f32;
+                    v(a.cos(), a.sin(), zs[i], 7)
+                })
+                .collect()
+        };
+        let out = subdivide(&hex([0.0; 6]));
+        assert_eq!(out.len(), 4);
+        assert!(all_mono(&out));
+        let expect = 3.0 * 3.0f32.sqrt() / 2.0;
+        assert!(
+            (area_z(&out) - expect).abs() < 1e-4,
+            "area {} vs {expect}",
+            area_z(&out)
+        );
+        // Shift +1 case: |v2z-v1z| >= 0.001, |v3z-v2z| < 0.001, sums equal.
+        let out2 = subdivide(&hex([0.0, 0.0, 0.01, 0.01, 0.01, 0.0]));
+        assert_eq!(out2.len(), 4);
+        assert!(all_mono(&out2));
+        assert!(
+            (area_z(&out2) - expect).abs() < 1e-4,
+            "shifted area {}",
+            area_z(&out2)
+        );
     }
 }

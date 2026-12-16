@@ -138,7 +138,7 @@ impl VoxIceApp {
 
     /// Copy (deep) then delete (`ocut`).
     pub(super) fn world_cut_object(&mut self) {
-        self.world_copy_object(true);
+        self.world_copy_object(false);
         self.world_delete_selected();
     }
 

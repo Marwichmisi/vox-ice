@@ -64,11 +64,15 @@ pub fn pick_scene(
             rot[0][2] as f32 * d[0] + rot[1][2] as f32 * d[1] + rot[2][2] as f32 * d[2],
         ]
     };
+    let hidden = vox_core::world::hidden_shape_ids(graph);
     let mut best: Option<(f32, SceneHit)> = None;
     for n in &graph.nodes {
         let vox_core::scene::Node::Shape { id, models, .. } = n else {
             continue;
         };
+        if hidden.contains(id) {
+            continue;
+        }
         let entry = frame
             .and_then(|f| {
                 models.iter().find(|(_, attrs)| {

@@ -246,7 +246,6 @@ pub(super) fn trace_path(
                 if scat_left == 0 {
                     break;
                 }
-                scat_left -= 1;
             }
             _ => {
                 if diff_left == 0 {

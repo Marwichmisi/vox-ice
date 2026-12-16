@@ -198,7 +198,7 @@ impl VoxIceApp {
                 }
                 if ui.button("Replace Frame").clicked() {
                     if let Some(&(_, cur_mid)) = anims.get(self.anim_frame) {
-                        if let Some(src0) = self.doc.models.first().cloned() {
+                        if let Some(src0) = self.doc.models.get(self.selection_model).cloned() {
                             self.apply_replace_model_on(cur_mid as usize, src0, "Replace Frame");
                         }
                     }
@@ -225,18 +225,28 @@ impl VoxIceApp {
                         if ui.button("Move Frame Left").clicked() && self.anim_frame > 0 {
                             let (cur_fr, prev_fr) =
                                 (anims[self.anim_frame].0, anims[self.anim_frame - 1].0);
+                            let mut moved = false;
                             self.apply_scene_op("Move Frame Left", |g| {
-                                vox_core::world::swap_frame_indices(g, prev_fr, cur_fr)
+                                moved = vox_core::world::swap_frame_indices(g, prev_fr, cur_fr);
+                                moved
                             });
+                            if moved {
+                                self.anim_frame -= 1;
+                            }
                         }
                         if ui.button("Move Frame Right").clicked()
                             && self.anim_frame + 1 < anims.len()
                         {
                             let (cur_fr, next_fr) =
                                 (anims[self.anim_frame].0, anims[self.anim_frame + 1].0);
+                            let mut moved = false;
                             self.apply_scene_op("Move Frame Right", |g| {
-                                vox_core::world::swap_frame_indices(g, cur_fr, next_fr)
+                                moved = vox_core::world::swap_frame_indices(g, cur_fr, next_fr);
+                                moved
                             });
+                            if moved {
+                                self.anim_frame += 1;
+                            }
                         }
                         let loop_on = graph.nodes.iter().any(|n| {
                             matches!(n, vox_core::scene::Node::Shape { attrs, .. } if vox_core::scene::dict_get(attrs, "_loop") == Some("1"))

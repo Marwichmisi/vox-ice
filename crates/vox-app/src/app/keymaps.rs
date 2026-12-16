@@ -40,6 +40,16 @@ pub(super) fn key_from_name(name: &str) -> Option<egui::Key> {
         "End" => Key::End,
         "Escape" => Key::Escape,
         "Enter" => Key::Enter,
+        "Comma" => Key::Comma,
+        "Period" => Key::Period,
+        "Colon" => Key::Colon,
+        "Semicolon" => Key::Semicolon,
+        "Backslash" => Key::Backslash,
+        "Slash" => Key::Slash,
+        "OpenBracket" => Key::OpenBracket,
+        "CloseBracket" => Key::CloseBracket,
+        "Backtick" => Key::Backtick,
+        "Quote" => Key::Quote,
         _ => {
             if name.len() == 1 {
                 let c = name.chars().next()?;

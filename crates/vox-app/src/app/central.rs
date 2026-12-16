@@ -157,6 +157,7 @@ impl VoxIceApp {
                                                 self.apply_scene_op("Drag object", |g| {
                                                     vox_core::world::move_transform(g, tid, delta)
                                                 });
+                                                self.synced_node = None;
                                             }
                                         }
                                     }

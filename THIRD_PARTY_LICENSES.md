@@ -193,6 +193,7 @@ under their permissive branch (see ADR-0002).
 | kurbo | 0.13.1 | Apache-2.0 OR MIT | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/kurbo-0.13.1` |
 | libc | 0.2.191 | MIT OR Apache-2.0 | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libc-0.2.191` |
 | libloading | 0.8.9 | ISC | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libloading-0.8.9` |
+| libloading | 0.9.1 | ISC | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libloading-0.9.1` |
 | libm | 0.2.16 | MIT | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libm-0.2.16` |
 | libredox | 0.1.25 | MIT | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libredox-0.1.25` |
 | linebender_resource_handle | 0.1.1 | Apache-2.0 OR MIT | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/linebender_resource_handle-0.1.1` |
@@ -244,6 +245,7 @@ under their permissive branch (see ADR-0002).
 | objc2-ui-kit | 0.2.2 | MIT | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/objc2-ui-kit-0.2.2` |
 | objc2-ui-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/objc2-ui-kit-0.3.2` |
 | objc2-uniform-type-identifiers | 0.2.2 | MIT | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/objc2-uniform-type-identifiers-0.2.2` |
+| objc2-uniform-type-identifiers | 0.3.2 | Zlib OR Apache-2.0 OR MIT | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/objc2-uniform-type-identifiers-0.3.2` |
 | objc2-user-notifications | 0.2.2 | MIT | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/objc2-user-notifications-0.2.2` |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell-1.21.4` |
 | once_cell_polyfill | 1.70.2 | MIT OR Apache-2.0 | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell_polyfill-1.70.2` |
@@ -304,6 +306,7 @@ under their permissive branch (see ADR-0002).
 | regex-automata | 0.4.19 | MIT OR Apache-2.0 | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/regex-automata-0.4.19` |
 | regex-syntax | 0.8.12 | MIT OR Apache-2.0 | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/regex-syntax-0.8.12` |
 | renderdoc-sys | 1.1.0 | MIT OR Apache-2.0 | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/renderdoc-sys-1.1.0` |
+| rfd | 0.18.0 | MIT | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rfd-0.18.0` |
 | roxmltree | 0.21.3 | MIT OR Apache-2.0 | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/roxmltree-0.21.3` |
 | rustc-hash | 1.1.0 | Apache-2.0/MIT | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rustc-hash-1.1.0` |
 | rustc-hash | 2.1.4 | Apache-2.0 OR MIT | `/home/marwane/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rustc-hash-2.1.4` |
