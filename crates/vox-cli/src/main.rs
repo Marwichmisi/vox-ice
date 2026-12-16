@@ -50,6 +50,19 @@ enum Cmd {
     ImportObj { input: PathBuf, output: PathBuf },
     /// Import a PNG/JPEG sprite as a flat voxel model.
     ImportSprite { input: PathBuf, output: PathBuf },
+    /// Export a text component (mtl|render|camera|note|arg) to a file.
+    ExportComponent {
+        input: PathBuf,
+        kind: String,
+        output: PathBuf,
+    },
+    /// Import a text component into a document, writing vox/ice.
+    ImportComponent {
+        input: PathBuf,
+        kind: String,
+        component: PathBuf,
+        output: PathBuf,
+    },
     /// Import an XRAW raw volume as a vox/ice document.
     ImportXraw { input: PathBuf, output: PathBuf },
     /// Export the first model as XRAW.
@@ -410,6 +423,32 @@ fn main() -> Result<()> {
                 output.display(),
                 doc.voxel_total()
             );
+        }
+        Cmd::ExportComponent {
+            input,
+            kind,
+            output,
+        } => {
+            let (ice, _) = load(&input)?;
+            let text = vox_formats::textcomp::export_component(&ice.document, &kind)
+                .context("exporting component")?;
+            std::fs::write(&output, text)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!("{} [{}] -> {}", input.display(), kind, output.display());
+        }
+        Cmd::ImportComponent {
+            input,
+            kind,
+            component,
+            output,
+        } => {
+            let (mut ice, _) = load(&input)?;
+            let text = std::fs::read_to_string(&component)
+                .with_context(|| format!("reading {}", component.display()))?;
+            vox_formats::textcomp::import_component(&mut ice.document, &kind, &text)
+                .context("importing component")?;
+            write_doc(&ice.document, &output)?;
+            println!("{} [{}] -> {}", component.display(), kind, output.display());
         }
         Cmd::ImportXraw { input, output } => {
             let bytes =

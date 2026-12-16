@@ -29,6 +29,10 @@ pub struct Document {
     /// Palette notes (32 lines). The literal first-line `"NOTE"` artefact
     /// found in all samples is normalized away on read (see formats crate).
     pub notes: Vec<String>,
+    /// XS shader arguments (name/value strings), from `i_comp arg`
+    /// text components; empty for documents without them. Not stored
+    /// in `.vox` (no chunk observed for it), round-trips via `.ice`.
+    pub xs_args: Vec<(String, String)>,
     /// Monotone document revision, bumped by every applied [`crate::Command`].
     /// Foundation of the future MCP optimistic-concurrency contract.
     pub revision: u64,
@@ -43,6 +47,7 @@ impl Default for Document {
             raw_chunks: Vec::new(),
             imap: None,
             notes: Vec::new(),
+            xs_args: Vec::new(),
             revision: 0,
         }
     }

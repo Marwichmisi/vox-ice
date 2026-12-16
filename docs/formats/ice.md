@@ -27,6 +27,7 @@ longueur à la taille restante du fichier, et rejeter les sections connues dupli
 | `IMP1` | optionnel, 256 octets : payload `IMAP` `.vox` préservé verbatim |
 | `NOTE` | u32 nb_notes, puis par note u32 len + octets UTF-8 |
 | `META` | u64 revision du document |
+| `ARG1` | optionnel (omis si vide) : DICT XS args (même encodage que `MAT1`) |
 
 Sections **inconnues** : le lecteur les préserve (id + payload) et les réémet à l’écriture
 (convention : préfixe `X` pour les extensions futures ; toute section inconnue est conservée

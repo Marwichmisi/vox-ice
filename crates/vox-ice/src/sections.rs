@@ -170,6 +170,9 @@ pub fn write_ice(ice: &IceDocument) -> Vec<u8> {
             sections.push((*b"IMP1", imap.clone()));
         }
     }
+    if !doc.xs_args.is_empty() {
+        sections.push((*b"ARG1", encode_dict(&doc.xs_args)));
+    }
     for extra in &ice.extra_sections {
         sections.push(extra.clone());
     }
@@ -330,6 +333,10 @@ pub fn read_ice(bytes: &[u8]) -> Result<IceDocument, IceError> {
                     let s = c.bytes(len)?;
                     doc.notes.push(String::from_utf8_lossy(s).into_owned());
                 }
+            }
+            b"ARG1" => {
+                let mut c = Cursor { b: &payload, at: 0 };
+                doc.xs_args = decode_dict(&payload, &mut c.at)?;
             }
             b"META" => {
                 if payload.len() != 8 {

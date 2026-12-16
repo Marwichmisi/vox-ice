@@ -21,6 +21,7 @@ pub mod palette_png;
 pub mod qb;
 pub mod slab;
 pub mod sprite;
+pub mod textcomp;
 pub mod volumes;
 pub mod vox;
 pub mod xraw;
