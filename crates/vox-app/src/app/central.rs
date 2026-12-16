@@ -248,7 +248,7 @@ impl VoxIceApp {
                                 }
                             }
                             self.pt_passes += 1;
-                            if self.pt_passes % 4 == 0 || self.pt_passes >= 256 {
+                            if self.pt_passes.is_multiple_of(4) || self.pt_passes >= 256 {
                                 let mut rgba = vec![0u8; (pass.width * pass.height * 4) as usize];
                                 for (i, c) in accum.iter().enumerate() {
                                     for ch in 0..3 {

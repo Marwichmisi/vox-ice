@@ -1,7 +1,5 @@
 //! Scene picking: inverse-transform rays per shape model.
 
-use vox_core::Document;
-
 /// (transform node id, rotation, translation) keyed by child node id.
 type ChildTransform = (i32, [[i32; 3]; 3], [i32; 3]);
 
