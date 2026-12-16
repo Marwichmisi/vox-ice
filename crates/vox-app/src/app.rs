@@ -74,11 +74,22 @@ pub struct VoxIceApp {
     selection_model: usize,
     pattern_model: usize,
     pattern_rot: u8,
+    pattern_path: String,
+    pattern_palette: Option<vox_core::Palette>,
     marquee_start: Option<egui::Pos2>,
+    sphere_brush: bool,
+    swap_first: Option<u8>,
+    palette_path: String,
+    mat_clipboard: Option<Vec<(String, String)>>,
+    copied_transform: Option<([[i32; 3]; 3], [i32; 3])>,
+    collapsed_groups: std::collections::HashSet<i32>,
+    pos_buf: [i32; 3],
+    synced_node: Option<i32>,
     cam_slots: [Option<OrbitCamera>; 10],
     cam_slot: usize,
     anim_frame: usize,
     anim_playing: bool,
+    frame_multi: Vec<usize>,
     world_mode: bool,
     mirror_x: bool,
     mirror_y: bool,
@@ -148,11 +159,22 @@ impl Default for VoxIceApp {
             selection_model: 0,
             pattern_model: 0,
             pattern_rot: 0,
+            pattern_path: "pattern.vox".into(),
+            pattern_palette: None,
             marquee_start: None,
+            sphere_brush: false,
+            swap_first: None,
+            palette_path: "palette.act".into(),
+            mat_clipboard: None,
+            copied_transform: None,
+            collapsed_groups: std::collections::HashSet::new(),
+            pos_buf: [0; 3],
+            synced_node: None,
             cam_slots: [None; 10],
             cam_slot: 0,
             anim_frame: 0,
             anim_playing: false,
+            frame_multi: Vec::new(),
             world_mode: false,
             mirror_x: false,
             mirror_y: false,
@@ -759,6 +781,141 @@ impl VoxIceApp {
             .unwrap_or_else(|| key.to_string())
     }
 
+    /// Load a pattern file (vox/obj/png/jpg) as a new pattern model.
+    fn load_pattern_file(&mut self) {
+        let path = std::path::PathBuf::from(&self.pattern_path);
+        let Ok(bytes) = std::fs::read(&path) else {
+            self.status = format!("pattern: cannot read {}", path.display());
+            return;
+        };
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let loaded: Result<(Model, Option<vox_core::Palette>), String> = match ext.as_str() {
+            "vox" => vox_formats::parse_vox(&bytes)
+                .map(|r| {
+                    let pal = r.document.palette.clone();
+                    (
+                        r.document
+                            .models
+                            .into_iter()
+                            .next()
+                            .unwrap_or_else(|| Model::new([1, 1, 1]).unwrap()),
+                        Some(pal),
+                    )
+                })
+                .map_err(|e| e.to_string()),
+            "obj" => {
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                vox_formats::obj_import::import_obj_voxelize(
+                    &text,
+                    &vox_formats::mesh::MeshOptions::default(),
+                    &self.doc.palette,
+                )
+                .map(|m| (m, None))
+                .map_err(|e| e.to_string())
+            }
+            "png" | "jpg" | "jpeg" => {
+                let mut pal = self.doc.palette.clone();
+                let fmt = if ext == "png" {
+                    image::ImageFormat::Png
+                } else {
+                    image::ImageFormat::Jpeg
+                };
+                vox_formats::sprite::parse_sprite(&bytes, fmt, &mut pal)
+                    .map(|m| (m, Some(pal)))
+                    .map_err(|e| e.to_string())
+            }
+            _ => Err(format!("unsupported pattern extension .{ext}")),
+        };
+        match loaded {
+            Ok((model, pal)) => {
+                let size = model.size();
+                let voxels: Vec<VoxelEdit> = model
+                    .voxels()
+                    .map(|v| VoxelEdit {
+                        x: v.x,
+                        y: v.y,
+                        z: v.z,
+                        index: v.index,
+                    })
+                    .collect();
+                let _ = vox_core::apply(
+                    &mut self.doc,
+                    &mut self.journal,
+                    &Command::AddModel { size },
+                );
+                let new_id = self.doc.models.len() - 1;
+                let _ = vox_core::apply(
+                    &mut self.doc,
+                    &mut self.journal,
+                    &Command::ReplaceModel {
+                        model: new_id,
+                        size,
+                        voxels,
+                    },
+                );
+                if let Some(p) = pal {
+                    if ext == "png" || ext == "jpg" || ext == "jpeg" {
+                        // Sprite import appended colors into the cloned
+                        // palette: adopt it so indices stay valid.
+                        let entries: Vec<[u8; 4]> =
+                            p.entries().iter().map(|c| [c.r, c.g, c.b, c.a]).collect();
+                        self.apply_palette_entries(entries, "sprite palette");
+                    } else {
+                        self.pattern_palette = Some(p);
+                    }
+                }
+                self.pattern_model = new_id;
+                self.status = format!("pattern loaded from {} (model {new_id})", path.display());
+            }
+            Err(e) => self.status = format!("pattern load failed: {e}"),
+        }
+    }
+
+    /// Remap pattern model indices to nearest colors in the doc palette.
+    fn match_pattern_palette(&mut self) {
+        let Some(src_pal) = self.pattern_palette.clone() else {
+            self.status = "match: no source palette stored (load a .vox pattern first)".into();
+            return;
+        };
+        let midx = self.pattern_model;
+        let Some(m) = self.doc.models.get(midx).cloned() else {
+            return;
+        };
+        let mut edits = Vec::new();
+        for v in m.voxels() {
+            let sc = src_pal.get(v.index);
+            let mut best = 1u8;
+            let mut best_d = u32::MAX;
+            for i in 1..=255u16 {
+                let c = self.doc.palette.get(i as u8);
+                if c.a == 0 {
+                    continue;
+                }
+                let d = (c.r as i32 - sc.r as i32).pow(2)
+                    + (c.g as i32 - sc.g as i32).pow(2)
+                    + (c.b as i32 - sc.b as i32).pow(2);
+                if (d as u32) < best_d {
+                    best_d = d as u32;
+                    best = i as u8;
+                }
+            }
+            if best != v.index {
+                edits.push(VoxelEdit {
+                    x: v.x,
+                    y: v.y,
+                    z: v.z,
+                    index: best,
+                });
+            }
+        }
+        self.apply_edit(midx, edits);
+        self.status = "pattern palette matched".into();
+    }
+
     fn pick_at(&self, rect: egui::Rect, pointer: egui::Pos2) -> Option<Pick> {
         if self.doc.models.is_empty() {
             return None;
@@ -798,7 +955,14 @@ impl VoxIceApp {
         })
     }
 
-    fn pick_and_apply(&mut self, rect: egui::Rect, pointer: egui::Pos2, alt: bool) {
+    fn pick_and_apply(
+        &mut self,
+        rect: egui::Rect,
+        pointer: egui::Pos2,
+        alt: bool,
+        shift: bool,
+        dragging: bool,
+    ) {
         let Some(pick) = self.pick_at(rect, pointer) else {
             return;
         };
@@ -821,7 +985,17 @@ impl VoxIceApp {
         let model_owned = self.doc.models[midx].clone();
         let model = &model_owned;
         let cell = [hit.cell[0] as u32, hit.cell[1] as u32, hit.cell[2] as u32];
-        let paint_index = if self.tool == Tool::Erase {
+        // Shift temporarily swaps Attach<->Erase (reference behaviour).
+        let eff_tool = if shift {
+            match self.tool {
+                Tool::Attach => Tool::Erase,
+                Tool::Erase => Tool::Attach,
+                Tool::Paint => Tool::Paint,
+            }
+        } else {
+            self.tool
+        };
+        let paint_index = if eff_tool == Tool::Erase {
             0
         } else {
             self.selected
@@ -914,9 +1088,15 @@ impl VoxIceApp {
                 return;
             }
             BrushMode::Select => {
-                let region = vox_core::ops::flood_region(model, cell, true);
                 self.selection_model = midx;
-                self.selection = region.into_iter().collect();
+                if dragging {
+                    // Brush-select stroke: add the picked cell.
+                    self.selection
+                        .insert((cell[0] as u8, cell[1] as u8, cell[2] as u8));
+                } else {
+                    let region = vox_core::ops::flood_region(model, cell, true);
+                    self.selection = region.into_iter().collect();
+                }
                 self.status = format!("selected {} voxel(s)", self.selection.len());
                 return;
             }
@@ -940,7 +1120,7 @@ impl VoxIceApp {
                     &pattern,
                     offset,
                     self.pattern_rot,
-                    self.tool == Tool::Erase,
+                    eff_tool == Tool::Erase,
                     model.size(),
                 );
                 self.apply_edit_mirrored(midx, edits);
@@ -951,39 +1131,60 @@ impl VoxIceApp {
                 return;
             }
         }
-        let edit = match self.tool {
-            Tool::Erase => VoxelEdit {
-                x: hit.cell[0] as u8,
-                y: hit.cell[1] as u8,
-                z: hit.cell[2] as u8,
-                index: 0,
-            },
-            Tool::Paint => VoxelEdit {
-                x: hit.cell[0] as u8,
-                y: hit.cell[1] as u8,
-                z: hit.cell[2] as u8,
-                index: self.selected,
-            },
+        // Voxel stamp honoring brush size/shape (cube or sphere).
+        let stamp = |center: [u32; 3], index: u8| -> Vec<VoxelEdit> {
+            if self.brush_size <= 1 {
+                return vec![VoxelEdit {
+                    x: center[0] as u8,
+                    y: center[1] as u8,
+                    z: center[2] as u8,
+                    index,
+                }];
+            }
+            if self.sphere_brush {
+                vox_core::ops::sphere_edits(
+                    [
+                        center[0] as f32 + 0.5,
+                        center[1] as f32 + 0.5,
+                        center[2] as f32 + 0.5,
+                    ],
+                    self.brush_size as f32 / 2.0,
+                    index,
+                    model.size(),
+                )
+            } else {
+                let h = self.brush_size / 2;
+                let lo = [
+                    center[0].saturating_sub(h),
+                    center[1].saturating_sub(h),
+                    center[2].saturating_sub(h),
+                ];
+                let hi = [
+                    (lo[0] + self.brush_size - 1).min(model.size()[0] - 1),
+                    (lo[1] + self.brush_size - 1).min(model.size()[1] - 1),
+                    (lo[2] + self.brush_size - 1).min(model.size()[2] - 1),
+                ];
+                vox_core::ops::box_edits(lo, hi, index, model.size())
+            }
+        };
+        let edits = match eff_tool {
+            Tool::Erase => stamp(cell, 0),
+            Tool::Paint => stamp(cell, self.selected),
             Tool::Attach => {
                 let c = [
                     hit.cell[0] + hit.normal[0] as i32,
                     hit.cell[1] + hit.normal[1] as i32,
                     hit.cell[2] + hit.normal[2] as i32,
                 ];
-                let s = model.size();
-                if c.iter().zip(s).any(|(&v, max)| v < 0 || v as u32 >= max) {
+                let sz = model.size();
+                if c.iter().zip(sz).any(|(&v, max)| v < 0 || v as u32 >= max) {
                     self.status = "attach refused: outside model".into();
                     return;
                 }
-                VoxelEdit {
-                    x: c[0] as u8,
-                    y: c[1] as u8,
-                    z: c[2] as u8,
-                    index: self.selected,
-                }
+                stamp([c[0] as u32, c[1] as u32, c[2] as u32], self.selected)
             }
         };
-        self.apply_edit_mirrored(midx, vec![edit]);
+        self.apply_edit_mirrored(midx, edits);
     }
 }
 
@@ -1389,6 +1590,7 @@ impl eframe::App for VoxIceApp {
                         ui.selectable_value(&mut self.brush_mode, BrushMode::Marquee, "Marquee");
                     });
                     ui.add(egui::Slider::new(&mut self.brush_size, 1..=16).text("Brush size"));
+                    ui.checkbox(&mut self.sphere_brush, "Sphere brush stamp");
                     if self.brush_mode == BrushMode::Pattern {
                         ui.horizontal(|ui| {
                             ui.label("Pattern model:");
@@ -1411,6 +1613,19 @@ impl eframe::App for VoxIceApp {
                         if ui.button("Create Pattern from Selection").clicked() {
                             self.create_pattern_from_selection();
                         }
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.pattern_path)
+                                .desired_width(180.0)
+                                .hint_text("pattern.vox/.obj/.png"),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Load Pattern File").clicked() {
+                                self.load_pattern_file();
+                            }
+                            if ui.button("Match Palette").clicked() {
+                                self.match_pattern_palette();
+                            }
+                        });
                     }
                     if self.brush_mode == BrushMode::Select {
                         ui.label(format!("selection: {} voxel(s)", self.selection.len()));
@@ -1530,6 +1745,41 @@ impl eframe::App for VoxIceApp {
                         prim(ui, self, "Pyramid", "pyra");
                         prim(ui, self, "Cone", "cone");
                         prim(ui, self, "Noise", "noise");
+                        if ui.button("Rev").clicked() {
+                            let idx = self.selected;
+                            let midx2 = self.selection_model;
+                            self.apply_transform_on(midx2, "reverse empty", |m| {
+                                vox_core::transform::reverse_empty(m, idx)
+                            });
+                        }
+                        if ui.button("Fractal").clicked() {
+                            let midx2 = self.selection_model;
+                            let pat = self.doc.models.get(self.pattern_model).cloned();
+                            if let (Some(p), Some(m)) = (pat, self.doc.models.get(midx2).cloned()) {
+                                let edits = vox_core::ops::fractal_edits(&p, m.size());
+                                self.apply_edit(midx2, edits);
+                            }
+                        }
+                        if ui.button("Mask").clicked() {
+                            let midx2 = self.selection_model;
+                            if let (Some(p), Some(m)) = (
+                                self.doc.models.get(self.pattern_model).cloned(),
+                                self.doc.models.get(midx2).cloned(),
+                            ) {
+                                let edits = vox_core::ops::mask_with_pattern(&m, &p);
+                                self.apply_edit(midx2, edits);
+                            }
+                        }
+                        if ui.button("Tex").clicked() {
+                            let midx2 = self.selection_model;
+                            if let (Some(p), Some(m)) = (
+                                self.doc.models.get(self.pattern_model).cloned(),
+                                self.doc.models.get(midx2).cloned(),
+                            ) {
+                                let edits = vox_core::ops::tex_with_pattern(&m, &p);
+                                self.apply_edit(midx2, edits);
+                            }
+                        }
                         if ui.button("Maze").clicked() {
                             let idx = self.selected;
                             let midx2 = self.selection_model;
@@ -1552,7 +1802,66 @@ impl eframe::App for VoxIceApp {
                             egui::ScrollArea::vertical()
                                 .max_height(150.0)
                                 .show(ui, |ui| {
-                                    for n in &graph.nodes {
+                                    // Hierarchical outline: roots first, depth-indented,
+                                    // collapsed groups hide their subtree.
+                                    let mut flat: Vec<(&vox_core::scene::Node, usize)> = Vec::new();
+                                    {
+                                        use std::collections::HashSet;
+                                        fn walk<'a>(
+                                            graph: &'a vox_core::scene::SceneGraph,
+                                            id: i32,
+                                            depth: usize,
+                                            collapsed: &HashSet<i32>,
+                                            visited: &mut HashSet<i32>,
+                                            out: &mut Vec<(&'a vox_core::scene::Node, usize)>,
+                                        ) {
+                                            if !visited.insert(id) {
+                                                return;
+                                            }
+                                            let Some(node) = graph.node(id) else { return };
+                                            out.push((node, depth));
+                                            if !collapsed.contains(&id) {
+                                                for c in graph.children_of(id) {
+                                                    walk(
+                                                        graph,
+                                                        c,
+                                                        depth + 1,
+                                                        collapsed,
+                                                        visited,
+                                                        out,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        let mut visited: HashSet<i32> = HashSet::new();
+                                        let roots: Vec<i32> = graph
+                                            .nodes
+                                            .iter()
+                                            .filter(|n| graph.root_id() == Some(n.id()))
+                                            .map(|n| n.id())
+                                            .collect();
+                                        for r in &roots {
+                                            walk(
+                                                &graph,
+                                                *r,
+                                                0,
+                                                &self.collapsed_groups,
+                                                &mut visited,
+                                                &mut flat,
+                                            );
+                                        }
+                                        for n in &graph.nodes {
+                                            walk(
+                                                &graph,
+                                                n.id(),
+                                                0,
+                                                &self.collapsed_groups,
+                                                &mut visited,
+                                                &mut flat,
+                                            );
+                                        }
+                                    }
+                                    for (n, depth) in flat {
                                         let (kind, label) = match n {
                                             vox_core::scene::Node::Transform { id, .. } => {
                                                 ("T", format!("transform {id}"))
@@ -1572,24 +1881,41 @@ impl eframe::App for VoxIceApp {
                                             n.name().map(|s| format!(" {s}")).unwrap_or_default();
                                         let shift = ui.ctx().input(|i| i.modifiers.shift);
                                         let in_multi = self.multi_sel.contains(&n.id());
-                                        if ui
-                                            .selectable_label(
-                                                self.selected_node == Some(n.id()) || in_multi,
-                                                format!("[{kind}] {label}{name}"),
-                                            )
-                                            .clicked()
-                                        {
-                                            if shift {
-                                                if in_multi {
-                                                    self.multi_sel.retain(|x| *x != n.id());
-                                                } else {
-                                                    self.multi_sel.push(n.id());
+                                        ui.horizontal(|ui| {
+                                            ui.label("  ".repeat(depth));
+                                            if matches!(n, vox_core::scene::Node::Group { .. }) {
+                                                let is_collapsed =
+                                                    self.collapsed_groups.contains(&n.id());
+                                                if ui
+                                                    .button(if is_collapsed { ">" } else { "v" })
+                                                    .clicked()
+                                                {
+                                                    if is_collapsed {
+                                                        self.collapsed_groups.remove(&n.id());
+                                                    } else {
+                                                        self.collapsed_groups.insert(n.id());
+                                                    }
                                                 }
-                                            } else {
-                                                self.selected_node = Some(n.id());
-                                                self.multi_sel.clear();
                                             }
-                                        }
+                                            if ui
+                                                .selectable_label(
+                                                    self.selected_node == Some(n.id()) || in_multi,
+                                                    format!("[{kind}] {label}{name}"),
+                                                )
+                                                .clicked()
+                                            {
+                                                if shift {
+                                                    if in_multi {
+                                                        self.multi_sel.retain(|x| *x != n.id());
+                                                    } else {
+                                                        self.multi_sel.push(n.id());
+                                                    }
+                                                } else {
+                                                    self.selected_node = Some(n.id());
+                                                    self.multi_sel.clear();
+                                                }
+                                            }
+                                        });
                                     }
                                 });
                             ui.horizontal_wrapped(|ui| {
@@ -1817,6 +2143,86 @@ impl eframe::App for VoxIceApp {
                                     }
                                 }
                             });
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Flip Object").clicked() {
+                                    if let Some(id) = self.selected_node {
+                                        self.apply_scene_op("Flip Object", |g| {
+                                            vox_core::world::flip_transform(g, id, 0)
+                                        });
+                                    }
+                                }
+                                if ui.button("Copy Transform").clicked() {
+                                    if let Some(id) = self.selected_node {
+                                        if let Some(vox_core::scene::Node::Transform {
+                                            frames,
+                                            ..
+                                        }) = graph.node(id)
+                                        {
+                                            if let Some(f) = frames.first() {
+                                                self.copied_transform =
+                                                    Some((f.rotation, f.translation));
+                                                self.status = "transform copied".into();
+                                            }
+                                        }
+                                    }
+                                }
+                                if ui.button("Paste Transform").clicked() {
+                                    if let (Some(id), Some((rot, tr))) =
+                                        (self.selected_node, self.copied_transform)
+                                    {
+                                        self.apply_scene_op("Paste Transform", |g| {
+                                            vox_core::world::set_transform_frame0(g, id, rot, tr)
+                                        });
+                                    }
+                                }
+                                if ui.button("Bring First").clicked() {
+                                    if let Some(id) = self.selected_node {
+                                        self.apply_scene_op("Bring First", |g| {
+                                            vox_core::world::reorder_object(g, id, true)
+                                        });
+                                    }
+                                }
+                                if ui.button("Bring Last").clicked() {
+                                    if let Some(id) = self.selected_node {
+                                        self.apply_scene_op("Bring Last", |g| {
+                                            vox_core::world::reorder_object(g, id, false)
+                                        });
+                                    }
+                                }
+                            });
+                            // Numeric position of the selected transform.
+                            if let Some(id) = self.selected_node {
+                                if self.synced_node != Some(id) {
+                                    if let Some(vox_core::scene::Node::Transform {
+                                        frames, ..
+                                    }) = graph.node(id)
+                                    {
+                                        if let Some(f) = frames.first() {
+                                            self.pos_buf = f.translation;
+                                        }
+                                    }
+                                    self.synced_node = Some(id);
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label("Pos:");
+                                    let mut changed = false;
+                                    for (axis, name) in [(0, "X"), (1, "Y"), (2, "Z")] {
+                                        let resp = ui.add(
+                                            egui::DragValue::new(&mut self.pos_buf[axis])
+                                                .prefix(name),
+                                        );
+                                        if resp.drag_stopped() {
+                                            changed = true;
+                                        }
+                                    }
+                                    if changed {
+                                        let t = self.pos_buf;
+                                        self.apply_scene_op("Set position", |g| {
+                                            vox_core::world::set_transform_translation(g, id, t)
+                                        });
+                                    }
+                                });
+                            }
                             ui.label("Layers:");
                             for layer in &graph.layers {
                                 ui.horizontal(|ui| {
@@ -1900,6 +2306,64 @@ impl eframe::App for VoxIceApp {
                                     }
                                     ui.label(format!("{}/{}", self.anim_frame + 1, anims.len()));
                                 });
+                                ui.horizontal_wrapped(|ui| {
+                                    let shift = ui.ctx().input(|i| i.modifiers.shift);
+                                    for (i, (fr, _mid)) in anims.iter().enumerate() {
+                                        if ui
+                                            .selectable_label(
+                                                self.anim_frame == i
+                                                    || self.frame_multi.contains(&i),
+                                                format!("F{fr}"),
+                                            )
+                                            .clicked()
+                                        {
+                                            if shift {
+                                                if self.frame_multi.contains(&i) {
+                                                    self.frame_multi.retain(|x| *x != i);
+                                                } else {
+                                                    self.frame_multi.push(i);
+                                                }
+                                            } else {
+                                                self.anim_frame = i;
+                                                self.frame_multi.clear();
+                                            }
+                                        }
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    if ui.button("Reverse Frames").clicked() {
+                                        self.apply_scene_op(
+                                            "Reverse Frames",
+                                            vox_core::world::reverse_animation,
+                                        );
+                                    }
+                                    if ui.button("Delete Sel Frames").clicked() {
+                                        let mut targets = self.frame_multi.clone();
+                                        targets.sort_by(|a, b| b.cmp(a));
+                                        for f in targets {
+                                            let cur =
+                                                vox_core::scene::parse_scene(&self.doc.raw_chunks)
+                                                    .map(|g| vox_core::world::animation_models(&g))
+                                                    .unwrap_or_default();
+                                            if let Some(&(fr, mid)) = cur.get(f) {
+                                                let _ = vox_core::apply(
+                                                    &mut self.doc,
+                                                    &mut self.journal,
+                                                    &Command::RemoveModel {
+                                                        index: mid as usize,
+                                                    },
+                                                );
+                                                self.apply_scene_op("Delete Frame", |g| {
+                                                    vox_core::world::remove_animation_frame(
+                                                        g, fr, mid,
+                                                    )
+                                                });
+                                            }
+                                        }
+                                        self.frame_multi.clear();
+                                        self.anim_frame = 0;
+                                    }
+                                });
                                 ui.horizontal(|ui| {
                                     if ui.button("Add Frame").clicked() {
                                         if let Some(&(_, cur_mid)) = anims.get(self.anim_frame) {
@@ -1980,6 +2444,24 @@ impl eframe::App for VoxIceApp {
                                 };
                                 let cell = egui::Button::new("").fill(col).stroke(stroke).small();
                                 if ui.add_sized([13.0, 13.0], cell).clicked() {
+                                    let shift = ui.ctx().input(|i| i.modifiers.shift);
+                                    if shift {
+                                        match self.swap_first {
+                                            Some(first) if first != idx => {
+                                                let mut entries: Vec<[u8; 4]> = self
+                                                    .doc
+                                                    .palette
+                                                    .entries()
+                                                    .iter()
+                                                    .map(|c| [c.r, c.g, c.b, c.a])
+                                                    .collect();
+                                                entries.swap(first as usize, idx as usize);
+                                                self.swap_first = None;
+                                                self.apply_palette_entries(entries, "Swap colors");
+                                            }
+                                            _ => self.swap_first = Some(idx),
+                                        }
+                                    }
                                     self.selected = idx;
                                 }
                                 if i % 16 == 0 {
@@ -2085,6 +2567,104 @@ impl eframe::App for VoxIceApp {
                             self.apply_palette_entries(entries, "Random palette");
                         }
                     });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Gradient").clicked() {
+                            let from = self.doc.palette.get(self.selected);
+                            let to_idx = ((self.selected as usize + 16) % 255 + 1) as u8;
+                            let to = self.doc.palette.get(to_idx);
+                            let mut entries: Vec<[u8; 4]> = self
+                                .doc
+                                .palette
+                                .entries()
+                                .iter()
+                                .map(|c| [c.r, c.g, c.b, c.a])
+                                .collect();
+                            for step in 0..16u8 {
+                                let t = step as f32 / 15.0;
+                                let idx =
+                                    ((self.selected as usize + step as usize - 1) % 255 + 1) as u8;
+                                entries[idx as usize] = [
+                                    (from.r as f32 + (to.r as f32 - from.r as f32) * t).round()
+                                        as u8,
+                                    (from.g as f32 + (to.g as f32 - from.g as f32) * t).round()
+                                        as u8,
+                                    (from.b as f32 + (to.b as f32 - from.b as f32) * t).round()
+                                        as u8,
+                                    255,
+                                ];
+                            }
+                            self.apply_palette_entries(entries, "Gradient");
+                        }
+                        ui.label("Shift+click swatch twice = swap");
+                        if ui.button("Select by Color").clicked() {
+                            let midx = self.selection_model;
+                            if let Some(m) = self.doc.models.get(midx) {
+                                self.selection = m
+                                    .voxels()
+                                    .filter(|v| v.index == self.selected)
+                                    .map(|v| (v.x, v.y, v.z))
+                                    .collect();
+                                self.status = format!(
+                                    "selected {} voxel(s) of color {}",
+                                    self.selection.len(),
+                                    self.selected
+                                );
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.palette_path)
+                                .desired_width(150.0)
+                                .hint_text("palette.png/.act"),
+                        );
+                        if ui.button("Load Palette").clicked() {
+                            let p = std::path::PathBuf::from(&self.palette_path);
+                            match std::fs::read(&p) {
+                                Ok(bytes) => {
+                                    let parsed =
+                                        if p.extension().and_then(|e| e.to_str()) == Some("act") {
+                                            vox_formats::act::parse_act(&bytes)
+                                                .map_err(|e| e.to_string())
+                                        } else {
+                                            vox_formats::palette_png::parse_palette_png(&bytes)
+                                                .map_err(|e| e.to_string())
+                                        };
+                                    match parsed {
+                                        Ok(pal) => {
+                                            let entries: Vec<[u8; 4]> = pal
+                                                .entries()
+                                                .iter()
+                                                .map(|c| [c.r, c.g, c.b, c.a])
+                                                .collect();
+                                            self.apply_palette_entries(entries, "Load palette");
+                                        }
+                                        Err(e) => self.status = format!("palette load failed: {e}"),
+                                    }
+                                }
+                                Err(e) => self.status = format!("palette load failed: {e}"),
+                            }
+                        }
+                        if ui.button("Save Palette").clicked() {
+                            let p = std::path::PathBuf::from(&self.palette_path);
+                            let bytes: Option<Vec<u8>> = if p.extension().and_then(|e| e.to_str())
+                                == Some("act")
+                            {
+                                Some(vox_formats::act::palette_to_act(&self.doc.palette).to_vec())
+                            } else {
+                                vox_formats::palette_png::palette_to_png(&self.doc.palette).ok()
+                            };
+                            match bytes {
+                                Some(b) => match std::fs::write(&p, &b) {
+                                    Ok(()) => {
+                                        self.status = format!("palette saved to {}", p.display())
+                                    }
+                                    Err(e) => self.status = format!("palette save failed: {e}"),
+                                },
+                                None => self.status = "palette encode failed".into(),
+                            }
+                        }
+                    });
                     egui::CollapsingHeader::new("Palette Notes")
                         .id_salt("palette_notes")
                         .show(ui, |ui| {
@@ -2127,6 +2707,45 @@ impl eframe::App for VoxIceApp {
                     if ui.button("Apply Material").clicked() {
                         self.commit_material();
                     }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Copy Material").clicked() {
+                            if let Some(m) = self
+                                .doc
+                                .materials
+                                .get((self.selected as usize).saturating_sub(1))
+                            {
+                                self.mat_clipboard = Some(m.props.clone());
+                                self.status = "material copied".into();
+                            }
+                        }
+                        if ui.button("Paste Material").clicked() {
+                            if let Some(props) = self.mat_clipboard.clone() {
+                                let cmd = Command::SetMaterial {
+                                    id: self.selected as u16,
+                                    props,
+                                };
+                                match vox_core::apply(&mut self.doc, &mut self.journal, &cmd) {
+                                    Ok(_) => {
+                                        self.status = "material pasted".into();
+                                        self.synced_selected = 0;
+                                        self.render_tex = None;
+                                    }
+                                    Err(e) => self.status = format!("paste refused: {e}"),
+                                }
+                            }
+                        }
+                        if ui.button("Reset Material").clicked() {
+                            let id = self.selected as u16;
+                            let cmd = Command::SetMaterial {
+                                id,
+                                props: vox_core::Material::new(id).props,
+                            };
+                            if vox_core::apply(&mut self.doc, &mut self.journal, &cmd).is_ok() {
+                                self.synced_selected = 0;
+                                self.status = "material reset to diffuse".into();
+                            }
+                        }
+                    });
                     ui.separator();
                     ui.heading(self.tr("Camera"));
                     ui.add(
@@ -2294,8 +2913,10 @@ impl eframe::App for VoxIceApp {
                         || response.dragged_by(PointerButton::Primary)
                     {
                         if let Some(pos) = response.interact_pointer_pos() {
-                            let alt = ui.ctx().input(|i| i.modifiers.alt);
-                            self.pick_and_apply(rect, pos, alt);
+                            let (alt, shift) = ui.ctx().input(|i| (i.modifiers.alt, i.modifiers.shift));
+                            let dragging = response.dragged_by(PointerButton::Primary)
+                                && !response.clicked_by(PointerButton::Primary);
+                            self.pick_and_apply(rect, pos, alt, shift, dragging);
                         }
                     }
                 }

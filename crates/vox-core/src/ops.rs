@@ -580,6 +580,43 @@ pub fn tex_with_pattern(model: &crate::Model, pattern: &crate::Model) -> Vec<Vox
         .collect()
 }
 
+/// Fractal stamp (`fractal` tool, documented approximation): stamp
+/// the pattern at full size centred, then at half size in the four
+/// footprint corners of the model (two levels).
+pub fn fractal_edits(pattern: &crate::Model, size: [u32; 3]) -> Vec<VoxelEdit> {
+    let ps = pattern.size();
+    let mut out = Vec::new();
+    let center = [
+        (size[0] as i32 - ps[0] as i32) / 2,
+        (size[1] as i32 - ps[1] as i32) / 2,
+        (size[2] as i32 - ps[2] as i32) / 2,
+    ];
+    out.extend(pattern_stamp(pattern, center, 0, false, size));
+    // Half-size copies: downsample pattern by 2 (nearest) at corners.
+    let half_size = [(ps[0] / 2).max(1), (ps[1] / 2).max(1), (ps[2] / 2).max(1)];
+    let mut half = crate::Model::new(half_size).unwrap();
+    for v in pattern.voxels() {
+        let _ = half.set(
+            (v.x as u32) / 2,
+            (v.y as u32) / 2,
+            (v.z as u32) / 2,
+            v.index,
+        );
+    }
+    for (ox, oy) in [
+        (0i32, 0i32),
+        (size[0] as i32 - half_size[0] as i32, 0),
+        (0, size[1] as i32 - half_size[1] as i32),
+        (
+            size[0] as i32 - half_size[0] as i32,
+            size[1] as i32 - half_size[1] as i32,
+        ),
+    ] {
+        out.extend(pattern_stamp(&half, [ox, oy, center[2]], 0, false, size));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

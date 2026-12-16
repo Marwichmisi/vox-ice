@@ -39,6 +39,13 @@ impl IblMap {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjMode {
+    Perspective,
+    Stereographic,
+    Panorama,
+}
+
 #[derive(Clone, Debug)]
 pub struct PtOpts {
     pub spp: u32,
@@ -61,6 +68,16 @@ pub struct PtOpts {
     pub bloom_strength: f32,
     /// Edge-aware (bilateral) denoise approximation post-pass.
     pub denoise: bool,
+    pub projection: ProjMode,
+    /// Film: exposure scale, vignette strength 0..1, ACES toggle, gamma.
+    pub expo: f32,
+    pub vignette: f32,
+    pub aces: bool,
+    pub gamma: f32,
+    /// Energy clamp (0 = off): linear colors above clamp are scaled down.
+    pub clamp: f32,
+    /// Ground plane shading on miss rays (grid like the raycaster).
+    pub ground: bool,
     /// Focal distance along the view ray; None = distance to target.
     pub focus_distance: Option<f32>,
 }
@@ -83,6 +100,13 @@ impl Default for PtOpts {
             bloom_threshold: 0.0,
             bloom_strength: 0.7,
             denoise: false,
+            projection: ProjMode::Perspective,
+            expo: 1.0,
+            vignette: 0.0,
+            aces: false,
+            gamma: 2.2,
+            clamp: 0.0,
+            ground: true,
             focus_distance: None,
         }
     }
@@ -239,11 +263,24 @@ fn trace_path(
                 ];
                 throughput = mul3(throughput, att);
             }
-            return apply_fog(
-                add(radiance, mul3(throughput, sky(dir, opts))),
-                total_dist,
-                opts,
-            );
+            let sky_col = if opts.ground && dir[2] < -0.001 {
+                let tg = -origin[2] / dir[2];
+                if tg > 0.0 {
+                    let px = origin[0] + dir[0] * tg;
+                    let py = origin[1] + dir[1] * tg;
+                    let on_grid = px.fract().abs() < 0.04
+                        || px.fract() > 0.96
+                        || py.fract().abs() < 0.04
+                        || py.fract() > 0.96;
+                    let f = if on_grid { 0.6 } else { 1.0 };
+                    [0.42 * f, 0.40 * f, 0.35 * f]
+                } else {
+                    sky(dir, opts)
+                }
+            } else {
+                sky(dir, opts)
+            };
+            return apply_fog(add(radiance, mul3(throughput, sky_col)), total_dist, opts);
         };
         total_dist += hit.t.max(0.0);
         let point = add(origin, scale(dir, hit.t.max(0.0)));
@@ -397,17 +434,43 @@ pub fn render_path(
                 let mut rng = Rng(seed);
                 let jx = (rng.next_f32() - 0.5) / width.max(1) as f32 * 2.0;
                 let jy = (rng.next_f32() - 0.5) / height.max(1) as f32 * 2.0;
-                let dir0 = norm([
-                    forward[0]
-                        + right[0] * (ndc_x + jx) * aspect * tan_half
-                        + up[0] * (ndc_y + jy) * tan_half,
-                    forward[1]
-                        + right[1] * (ndc_x + jx) * aspect * tan_half
-                        + up[1] * (ndc_y + jy) * tan_half,
-                    forward[2]
-                        + right[2] * (ndc_x + jx) * aspect * tan_half
-                        + up[2] * (ndc_y + jy) * tan_half,
-                ]);
+                let dir0 = match opts.projection {
+                    ProjMode::Perspective => norm([
+                        forward[0]
+                            + right[0] * (ndc_x + jx) * aspect * tan_half
+                            + up[0] * (ndc_y + jy) * tan_half,
+                        forward[1]
+                            + right[1] * (ndc_x + jx) * aspect * tan_half
+                            + up[1] * (ndc_y + jy) * tan_half,
+                        forward[2]
+                            + right[2] * (ndc_x + jx) * aspect * tan_half
+                            + up[2] * (ndc_y + jy) * tan_half,
+                    ]),
+                    ProjMode::Stereographic => {
+                        let u = (ndc_x + jx) * aspect * tan_half;
+                        let v = (ndc_y + jy) * tan_half;
+                        let denom = 1.0 + u * u + v * v;
+                        let (lx, ly, lz) = (
+                            2.0 * u / denom,
+                            2.0 * v / denom,
+                            (u * u + v * v - 1.0) / denom,
+                        );
+                        norm([
+                            right[0] * lx + up[0] * ly + forward[0] * lz,
+                            right[1] * lx + up[1] * ly + forward[1] * lz,
+                            right[2] * lx + up[2] * ly + forward[2] * lz,
+                        ])
+                    }
+                    ProjMode::Panorama => {
+                        let u01 =
+                            ((px as f32 + 0.5) / width.max(1) as f32 + jx * 0.5).clamp(0.0, 1.0);
+                        let v01 =
+                            ((py as f32 + 0.5) / height.max(1) as f32 + jy * 0.5).clamp(0.0, 1.0);
+                        let yaw = u01 * 2.0 * std::f32::consts::PI - std::f32::consts::PI;
+                        let elev = (0.5 - v01) * std::f32::consts::PI;
+                        [elev.cos() * yaw.cos(), elev.cos() * yaw.sin(), elev.sin()]
+                    }
+                };
                 let (origin, dir) = if opts.dof_radius > 0.0 {
                     let focal = add(cam.eye, scale(dir0, focus_dist));
                     let r = opts.dof_radius * rng.next_f32().sqrt();
@@ -507,11 +570,35 @@ pub fn render_path(
         }
     }
     let mut rgba = vec![0u8; (width * height * 4) as usize];
-    for (i, c) in lin.iter().enumerate() {
-        let to_u8 = |v: f32| {
-            (v.max(0.0).powf(1.0 / 2.2) * 255.0)
-                .round()
-                .clamp(0.0, 255.0) as u8
+    let aces = |v: f32| -> f32 {
+        let x = v.max(0.0);
+        (x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
+    };
+    for (i, c0) in lin.iter().enumerate() {
+        let (px, py) = ((i as u32) % width.max(1), (i as u32) / width.max(1));
+        let ndc_x = 2.0 * (px as f32 + 0.5) / width.max(1) as f32 - 1.0;
+        let ndc_y = 1.0 - 2.0 * (py as f32 + 0.5) / height.max(1) as f32;
+        let vig = 1.0 - opts.vignette * ((ndc_x * ndc_x + ndc_y * ndc_y) / 2.0).clamp(0.0, 1.0);
+        let mut c = [
+            c0[0] * opts.expo * vig,
+            c0[1] * opts.expo * vig,
+            c0[2] * opts.expo * vig,
+        ];
+        if opts.clamp > 0.0 {
+            let lum = c[0].max(c[1]).max(c[2]);
+            if lum > opts.clamp {
+                let s = opts.clamp / lum;
+                c = [c[0] * s, c[1] * s, c[2] * s];
+            }
+        }
+        let to_u8 = |v: f32| -> u8 {
+            if opts.aces {
+                (aces(v) * 255.0).round() as u8
+            } else {
+                (v.max(0.0).powf(1.0 / opts.gamma.max(0.1)) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            }
         };
         rgba[i * 4] = to_u8(c[0]);
         rgba[i * 4 + 1] = to_u8(c[1]);

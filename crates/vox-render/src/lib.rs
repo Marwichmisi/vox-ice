@@ -15,7 +15,7 @@ pub mod raster;
 pub mod raycast;
 pub mod sdf;
 
-pub use pt::{render_path, IblMap, PtOpts};
+pub use pt::{render_path, IblMap, ProjMode, PtOpts};
 pub use raycast::{
     pick_voxel, pick_voxel_excluding, render_model, Camera, Hit, RenderOpts, RgbaImage,
 };

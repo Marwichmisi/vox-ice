@@ -438,6 +438,97 @@ pub enum AlignMode {
     CenterXZ,
 }
 
+/// Rename any node (`_name` attribute).
+pub fn rename_node(graph: &mut SceneGraph, id: i32, name: &str) -> bool {
+    let Some(n) = graph.nodes.iter_mut().find(|n| n.id() == id) else {
+        return false;
+    };
+    let attrs = match n {
+        Node::Transform { attrs, .. } | Node::Group { attrs, .. } | Node::Shape { attrs, .. } => {
+            attrs
+        }
+    };
+    set_attr(attrs, "_name", name);
+    true
+}
+
+/// Reverse animation frame order in place (shape entries reversed,
+/// `_f` renumbered). Model ids stay attached to their frames.
+pub fn reverse_animation(graph: &mut SceneGraph) -> bool {
+    for n in &mut graph.nodes {
+        if let Node::Shape { models, .. } = n {
+            let has = models.iter().any(|(_, a)| dict_get(a, "_f").is_some());
+            if has {
+                models.reverse();
+                for (i, (_, attrs)) in models.iter_mut().enumerate() {
+                    set_attr(attrs, "_f", &i.to_string());
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Set a Transform node's frame-0 translation absolutely.
+pub fn set_transform_translation(graph: &mut SceneGraph, id: i32, t: [i32; 3]) -> bool {
+    let Some(Node::Transform { frames, .. }) = graph.nodes.iter_mut().find(|n| n.id() == id) else {
+        return false;
+    };
+    let Some(f) = frames.first_mut() else {
+        return false;
+    };
+    f.translation = t;
+    set_attr(&mut f.attrs, "_t", &format!("{} {} {}", t[0], t[1], t[2]));
+    true
+}
+
+/// Mirror a Transform node across a world plane (composes a reflection
+/// into every frame rotation; the ROTATION byte stores signed
+/// permutations, including determinant -1).
+pub fn flip_transform(graph: &mut SceneGraph, id: i32, axis: usize) -> bool {
+    let Some(Node::Transform { frames, .. }) = graph.nodes.iter_mut().find(|n| n.id() == id) else {
+        return false;
+    };
+    let mut refl = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    refl[axis][axis] = -1;
+    for f in frames.iter_mut() {
+        f.rotation = matmul(&refl, &f.rotation);
+        if let Some(code) = crate::scene::encode_rotation(&f.rotation) {
+            f.rotation_code = Some(code);
+            set_attr(&mut f.attrs, "_r", &code.to_string());
+        }
+    }
+    true
+}
+
+/// Replace frame-0 (rotation+translation) of a Transform node.
+pub fn set_transform_frame0(
+    graph: &mut SceneGraph,
+    id: i32,
+    rotation: crate::scene::Rotation,
+    translation: [i32; 3],
+) -> bool {
+    let Some(Node::Transform { frames, .. }) = graph.nodes.iter_mut().find(|n| n.id() == id) else {
+        return false;
+    };
+    let Some(f) = frames.first_mut() else {
+        return false;
+    };
+    f.rotation = rotation;
+    f.translation = translation;
+    set_attr(
+        &mut f.attrs,
+        "_t",
+        &format!("{} {} {}", translation[0], translation[1], translation[2]),
+    );
+    if let Some(code) = crate::scene::encode_rotation(&rotation) {
+        f.rotation_code = Some(code);
+        set_attr(&mut f.attrs, "_r", &code.to_string());
+    }
+    true
+}
+
 pub fn set_node_hidden(graph: &mut SceneGraph, id: i32, hidden: bool) {
     if let Some(n) = graph.nodes.iter_mut().find(|n| n.id() == id) {
         let attrs = match n {

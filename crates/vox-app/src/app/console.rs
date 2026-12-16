@@ -413,6 +413,130 @@ impl VoxIceApp {
             "dil" => self.apply_transform_on(midx, "dilate", vox_core::transform::dilate),
             "ero" => self.apply_transform_on(midx, "erode", vox_core::transform::erode),
             "flood" => self.apply_transform_on(midx, "flood hull", vox_core::transform::hull),
+            "shear" => {
+                let a = arg(1).and_then(Self::axis_of);
+                let f1: Option<f32> = arg(2).and_then(|s| s.parse().ok());
+                let f2: Option<f32> = arg(3).and_then(|s| s.parse().ok());
+                match (a, f1, f2) {
+                    (Some(axis), Some(f1), Some(f2)) => {
+                        let (u, v) = match axis {
+                            0 => (1, 2),
+                            1 => (0, 2),
+                            _ => (0, 1),
+                        };
+                        self.apply_transform_on(midx, "shear", |m| {
+                            vox_core::transform::shear(m, axis, u, f1)
+                        });
+                        self.apply_transform_on(midx, "shear", |m| {
+                            vox_core::transform::shear(m, axis, v, f2)
+                        });
+                    }
+                    _ => self.status = "shear needs axis f1 f2".into(),
+                }
+            }
+            "noise" => {
+                let seed: u64 = arg(1).and_then(|s| s.parse().ok()).unwrap_or(1);
+                let scale: f32 = arg(2).and_then(|s| s.parse().ok()).unwrap_or(4.0);
+                let mn: f32 = arg(3).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                let mx: f32 = arg(4).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+                if let Some(m) = self.doc.models.get(midx).cloned() {
+                    let edits =
+                        vox_core::ops::noise_edits(&m, seed, scale, (mn + mx) / 2.0, self.selected);
+                    self.apply_edit(midx, edits);
+                }
+            }
+            "maze" => {
+                let idx = self.selected;
+                self.apply_transform_on(midx, "maze", |m| {
+                    vox_core::ops::maze_model(m.size(), 42, idx)
+                        .map_err(vox_core::transform::TransformError::from)
+                });
+            }
+            "rand" => {
+                let mn: u8 = arg(1).and_then(|s| s.parse().ok()).unwrap_or(1);
+                let mx: u8 = arg(2).and_then(|s| s.parse().ok()).unwrap_or(255);
+                if let Some(m) = self.doc.models.get(midx).cloned() {
+                    let mut state = 0x1234_5678u64;
+                    let span = (mx.saturating_sub(mn) as u64) + 1;
+                    let mut edits = Vec::new();
+                    for v in m.voxels() {
+                        state = state
+                            .wrapping_mul(6364136223846793005)
+                            .wrapping_add(1442695040888963407);
+                        let r = mn + ((state >> 33) % span.max(1)) as u8;
+                        edits.push(VoxelEdit {
+                            x: v.x,
+                            y: v.y,
+                            z: v.z,
+                            index: r.min(mx),
+                        });
+                    }
+                    self.apply_edit(midx, edits);
+                }
+            }
+            "pal" => match arg(1) {
+                Some("mask") => {
+                    let mut used = [false; 256];
+                    for m in &self.doc.models {
+                        for v in m.voxels() {
+                            used[v.index as usize] = true;
+                        }
+                    }
+                    let entries: Vec<[u8; 4]> = self
+                        .doc
+                        .palette
+                        .entries()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            if i > 0 && !used[i] {
+                                [0, 0, 0, 0]
+                            } else {
+                                [c.r, c.g, c.b, c.a]
+                            }
+                        })
+                        .collect();
+                    self.apply_palette_entries(entries, "pal mask");
+                }
+                Some("sort") => {
+                    let hue = |e: &[u8; 4]| -> f32 {
+                        let (r, g, b) = (
+                            e[0] as f32 / 255.0,
+                            e[1] as f32 / 255.0,
+                            e[2] as f32 / 255.0,
+                        );
+                        let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+                        if mx == mn || e[3] == 0 {
+                            return 999.0;
+                        }
+                        let d = mx - mn;
+                        if mx == r {
+                            (60.0 * ((g - b) / d) % 360.0 + 360.0) % 360.0
+                        } else if mx == g {
+                            60.0 * ((b - r) / d) + 120.0
+                        } else {
+                            60.0 * ((r - g) / d) + 240.0
+                        }
+                    };
+                    let mut rest: Vec<[u8; 4]> = self
+                        .doc
+                        .palette
+                        .entries()
+                        .iter()
+                        .skip(1)
+                        .map(|c| [c.r, c.g, c.b, c.a])
+                        .collect();
+                    rest.sort_by(|a, b| {
+                        hue(a)
+                            .partial_cmp(&hue(b))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    let mut full = vec![[0u8; 4]];
+                    full.extend(rest);
+                    self.apply_palette_entries(full, "pal sort");
+                }
+                _ => self.status = "pal: expected mask|sort".into(),
+            },
             "xs" => match arg(1) {
                 Some(p) => {
                     self.xs_path = p.to_string();

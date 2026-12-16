@@ -181,6 +181,36 @@ pub fn shear(m: &Model, from: usize, into: usize, factor: f32) -> Result<Model, 
     Ok(out)
 }
 
+/// Reverse empty space (`rev` tool): within the occupied bounding
+/// box, occupied cells become empty and empty cells become `index`.
+pub fn reverse_empty(m: &Model, index: u8) -> Result<Model, TransformError> {
+    let s = m.size();
+    let mut lo = [u32::MAX; 3];
+    let mut hi = [0u32; 3];
+    for v in m.voxels() {
+        lo[0] = lo[0].min(v.x as u32);
+        lo[1] = lo[1].min(v.y as u32);
+        lo[2] = lo[2].min(v.z as u32);
+        hi[0] = hi[0].max(v.x as u32);
+        hi[1] = hi[1].max(v.y as u32);
+        hi[2] = hi[2].max(v.z as u32);
+    }
+    let mut out = Model::new(s)?;
+    if lo[0] == u32::MAX {
+        return Ok(out);
+    }
+    for z in lo[2]..=hi[2] {
+        for y in lo[1]..=hi[1] {
+            for x in lo[0]..=hi[0] {
+                if m.get(x, y, z)? == 0 {
+                    out.set(x, y, z, index)?;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Dilation by one 6-neighbour step (`dil` tool): empty cells adjacent
 /// to an occupied voxel become occupied (first neighbour in +x,-x,+y,-y,
 /// +z,-z order wins, deterministically).
