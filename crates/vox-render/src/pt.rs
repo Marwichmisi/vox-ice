@@ -59,6 +59,8 @@ pub struct PtOpts {
     /// Bloom luminance threshold in linear HDR (0 = off).
     pub bloom_threshold: f32,
     pub bloom_strength: f32,
+    /// Edge-aware (bilateral) denoise approximation post-pass.
+    pub denoise: bool,
     /// Focal distance along the view ray; None = distance to target.
     pub focus_distance: Option<f32>,
 }
@@ -80,6 +82,7 @@ impl Default for PtOpts {
             fog_color: [0.75, 0.78, 0.80],
             bloom_threshold: 0.0,
             bloom_strength: 0.7,
+            denoise: false,
             focus_distance: None,
         }
     }
@@ -422,6 +425,45 @@ pub fn render_path(
             }
             let inv = 1.0 / spp as f32;
             lin[(py * width + px) as usize] = [acc[0] * inv, acc[1] * inv, acc[2] * inv];
+        }
+    }
+    // Optional denoise: edge-aware bilateral smoothing (2 passes).
+    // Approximation of the reference OIDN plugin path (documented);
+    // at 16+ spp it mainly removes residual Monte Carlo grain.
+    if opts.denoise {
+        let (w, h) = (width as usize, height as usize);
+        for _pass in 0..2 {
+            let src = lin.clone();
+            for y in 0..h {
+                for x in 0..w {
+                    let c = src[y * w + x];
+                    let mut acc = [0.0f32; 3];
+                    let mut wsum = 0.0f32;
+                    for dy in -1i32..=1 {
+                        for dx in -1i32..=1 {
+                            let (nx, ny) = (
+                                (x as i32 + dx).clamp(0, w as i32 - 1) as usize,
+                                (y as i32 + dy).clamp(0, h as i32 - 1) as usize,
+                            );
+                            let n = src[ny * w + nx];
+                            let d2 = (n[0] - c[0]).powi(2)
+                                + (n[1] - c[1]).powi(2)
+                                + (n[2] - c[2]).powi(2);
+                            let ws = if dx == 0 && dy == 0 {
+                                1.0
+                            } else if dx == 0 || dy == 0 {
+                                0.6
+                            } else {
+                                0.4
+                            };
+                            let wgt = ws * (-d2 / (2.0 * 0.35 * 0.35)).exp();
+                            acc = add(acc, scale(n, wgt));
+                            wsum += wgt;
+                        }
+                    }
+                    lin[y * w + x] = scale(acc, 1.0 / wsum.max(1e-6));
+                }
+            }
         }
     }
     // Optional bloom: luminance threshold + separable box blur (radius 3).

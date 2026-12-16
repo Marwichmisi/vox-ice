@@ -20,6 +20,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             let ctx = &cc.egui_ctx;
+            ctx.set_zoom_factor(app::prefs::load().ui_scale);
             let mut visuals = egui::Visuals::light();
             visuals.panel_fill = egui::Color32::from_rgb(244, 239, 230);
             visuals.window_fill = egui::Color32::from_rgb(244, 239, 230);

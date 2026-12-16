@@ -109,9 +109,9 @@ impl Palette {
     /// [`Self::from_vox_rgba_chunk`]).
     pub fn to_vox_rgba_chunk(&self) -> [u8; 1024] {
         let mut out = [0u8; 1024];
-        for palette_idx in 1..=255usize {
+        for (palette_idx, c) in self.entries.iter().enumerate().skip(1) {
+            let c = *c;
             let file_idx = palette_idx - 1;
-            let c = self.entries[palette_idx];
             out[file_idx * 4] = c.r;
             out[file_idx * 4 + 1] = c.g;
             out[file_idx * 4 + 2] = c.b;

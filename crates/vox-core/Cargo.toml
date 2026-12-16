@@ -8,3 +8,10 @@ description = "Vox Ice headless core: voxel document, serializable commands, und
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+criterion = "0.8"
+
+[[bench]]
+name = "core_bench"
+harness = false

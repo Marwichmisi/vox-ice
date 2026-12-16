@@ -12,6 +12,7 @@ use vox_core::{Command, Document, Journal, Model, Rgba, VoxelEdit};
 use crate::viewport::{basis, paint_scene, ray_for_pointer, OrbitCamera};
 
 mod console;
+pub mod prefs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
@@ -83,6 +84,9 @@ pub struct VoxIceApp {
     mirror_y: bool,
     mirror_z: bool,
     paint_opts: crate::viewport::PaintOpts,
+    prefs: prefs::Prefs,
+    dict: std::collections::HashMap<String, String>,
+    multi_sel: Vec<i32>,
     selected_layer: i32,
     layer_name_buf: String,
     console_visible: bool,
@@ -152,6 +156,9 @@ impl Default for VoxIceApp {
             mirror_y: false,
             mirror_z: false,
             paint_opts: crate::viewport::PaintOpts::default(),
+            prefs: prefs::load(),
+            dict: std::collections::HashMap::new(),
+            multi_sel: Vec::new(),
             selected_layer: 0,
             layer_name_buf: String::new(),
             console_visible: false,
@@ -173,6 +180,7 @@ impl Default for VoxIceApp {
             last_saved_revision: 0,
             last_autosave: None,
         };
+        app.dict = prefs::load_dict(&app.prefs.dict_path.clone());
         // Convenience for screenshots/packaging demos: VOX_ICE_OPEN=/path/to/file.vox
         if let Ok(p) = std::env::var("VOX_ICE_OPEN") {
             app.load_from(std::path::Path::new(&p));
@@ -722,6 +730,14 @@ impl VoxIceApp {
             Ok(()) => self.status = format!("{label}: wrote {}", path.display()),
             Err(e) => self.status = format!("{label} failed: {e}"),
         }
+    }
+
+    /// i18n lookup (reference dict.txt semantics: missing/empty = key).
+    fn tr(&self, key: &str) -> String {
+        self.dict
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| key.to_string())
     }
 
     fn pick_at(&self, rect: egui::Rect, pointer: egui::Pos2) -> Option<Pick> {
@@ -1320,7 +1336,7 @@ impl eframe::App for VoxIceApp {
                                 ui.label("no .vox/.ice files here");
                             }
                         });
-                    ui.heading("Brush");
+                    ui.heading(self.tr("Brush"));
                     ui.radio_value(&mut self.tool, Tool::Attach, "Attach [T]");
                     ui.radio_value(&mut self.tool, Tool::Erase, "Erase [R]");
                     ui.radio_value(&mut self.tool, Tool::Paint, "Paint [G]");
@@ -1409,7 +1425,7 @@ impl eframe::App for VoxIceApp {
                         });
                     }
                     ui.separator();
-                    ui.heading("Transform");
+                    ui.heading(self.tr("Transform"));
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Flip X").clicked() {
                             self.apply_transform("Flip X", |m| vox_core::transform::flip(m, 0));
@@ -1511,7 +1527,7 @@ impl eframe::App for VoxIceApp {
                         self.execute_xs();
                     }
                     ui.separator();
-                    ui.heading("Scene");
+                    ui.heading(self.tr("Scene"));
                     match vox_core::scene::parse_scene(&self.doc.raw_chunks) {
                         Ok(graph) => {
                             egui::ScrollArea::vertical()
@@ -1535,14 +1551,25 @@ impl eframe::App for VoxIceApp {
                                         };
                                         let name =
                                             n.name().map(|s| format!(" {s}")).unwrap_or_default();
+                                        let shift = ui.ctx().input(|i| i.modifiers.shift);
+                                        let in_multi = self.multi_sel.contains(&n.id());
                                         if ui
                                             .selectable_label(
-                                                self.selected_node == Some(n.id()),
+                                                self.selected_node == Some(n.id()) || in_multi,
                                                 format!("[{kind}] {label}{name}"),
                                             )
                                             .clicked()
                                         {
-                                            self.selected_node = Some(n.id());
+                                            if shift {
+                                                if in_multi {
+                                                    self.multi_sel.retain(|x| *x != n.id());
+                                                } else {
+                                                    self.multi_sel.push(n.id());
+                                                }
+                                            } else {
+                                                self.selected_node = Some(n.id());
+                                                self.multi_sel.clear();
+                                            }
                                         }
                                     }
                                 });
@@ -1700,6 +1727,77 @@ impl eframe::App for VoxIceApp {
                                     }
                                 }
                             });
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Ref Duplicate").clicked() {
+                                    if let Some(tid) = self.selected_node {
+                                        let src_mid = self.selected_model_size(&graph, tid);
+                                        let _ = src_mid;
+                                        let mid_id = graph.node(tid).and_then(|n| {
+                                            if let vox_core::scene::Node::Transform {
+                                                child_id,
+                                                ..
+                                            } = n
+                                            {
+                                                graph.node(*child_id).and_then(|s| {
+                                                    if let vox_core::scene::Node::Shape {
+                                                        models,
+                                                        ..
+                                                    } = s
+                                                    {
+                                                        models.first().map(|m| m.0)
+                                                    } else {
+                                                        None
+                                                    }
+                                                })
+                                            } else {
+                                                None
+                                            }
+                                        });
+                                        if let Some(mid) = mid_id {
+                                            let mut new_tid: Option<i32> = None;
+                                            self.apply_scene_op("Ref Duplicate", |g| {
+                                                new_tid = vox_core::world::duplicate_object(
+                                                    g,
+                                                    tid,
+                                                    mid,
+                                                    [4, 0, 0],
+                                                );
+                                                new_tid.is_some()
+                                            });
+                                            if let Some(nt) = new_tid {
+                                                self.selected_node = Some(nt);
+                                            }
+                                        }
+                                    }
+                                }
+                                if ui.button("Group").clicked() {
+                                    let ids: Vec<i32> = if self.multi_sel.is_empty() {
+                                        self.selected_node.into_iter().collect()
+                                    } else {
+                                        self.multi_sel.clone()
+                                    };
+                                    if !ids.is_empty() {
+                                        let mut gid_new: Option<i32> = None;
+                                        self.apply_scene_op("Group", |g| {
+                                            let gid =
+                                                vox_core::world::group_nodes(g, &ids, "group");
+                                            gid_new = Some(gid);
+                                            true
+                                        });
+                                        if let Some(gid) = gid_new {
+                                            self.selected_node = Some(gid);
+                                        }
+                                        self.multi_sel.clear();
+                                    }
+                                }
+                                if ui.button("Ungroup").clicked() {
+                                    if let Some(id) = self.selected_node {
+                                        self.apply_scene_op("Ungroup", |g| {
+                                            vox_core::world::ungroup(g, id)
+                                        });
+                                    }
+                                }
+                            });
                             ui.label("Layers:");
                             for layer in &graph.layers {
                                 ui.horizontal(|ui| {
@@ -1848,7 +1946,7 @@ impl eframe::App for VoxIceApp {
                         }
                     }
                     ui.separator();
-                    ui.heading("Palette");
+                    ui.heading(self.tr("Palette"));
                     egui::Grid::new("palette_grid")
                         .spacing([2.0, 2.0])
                         .show(ui, |ui| {
@@ -1990,7 +2088,7 @@ impl eframe::App for VoxIceApp {
                             }
                         });
                     ui.separator();
-                    ui.heading("Material");
+                    ui.heading(self.tr("Material"));
                     ui.horizontal(|ui| {
                         ui.label("Type:");
                         for (label, val) in [
@@ -2011,7 +2109,7 @@ impl eframe::App for VoxIceApp {
                         self.commit_material();
                     }
                     ui.separator();
-                    ui.heading("Camera");
+                    ui.heading(self.tr("Camera"));
                     ui.add(
                         egui::Slider::new(&mut self.camera.azimuth_deg, -180.0..=180.0).text("Yaw"),
                     );
@@ -2060,6 +2158,46 @@ impl eframe::App for VoxIceApp {
                         }
                     });
                     ui.separator();
+                    ui.separator();
+                    ui.heading("Preferences");
+                    ui.add(
+                        egui::Slider::new(&mut self.prefs.mesh_scale, 0.01..=1.0)
+                            .text("Mesh export scale"),
+                    );
+                    let mut zoom = self.prefs.ui_scale;
+                    if ui
+                        .add(egui::Slider::new(&mut zoom, 0.5..=2.0).text("UI scale"))
+                        .changed()
+                    {
+                        self.prefs.ui_scale = zoom;
+                        ui.ctx().set_zoom_factor(zoom);
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.prefs.export_dir)
+                            .desired_width(180.0)
+                            .hint_text("export dir"),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.prefs.dict_path)
+                            .desired_width(180.0)
+                            .hint_text("dict.txt path"),
+                    );
+                    ui.label(format!("i18n entries: {}", self.dict.len()));
+                    if ui.button("Reload Dictionary").clicked() {
+                        self.dict = prefs::load_dict(&self.prefs.dict_path.clone());
+                        self.status = format!("dictionary reloaded ({} entries)", self.dict.len());
+                    }
+                    if ui.button("Save Preferences").clicked() {
+                        match prefs::save(&self.prefs) {
+                            Ok(()) => {
+                                self.status = format!(
+                                    "preferences saved to {}",
+                                    prefs::config_path().display()
+                                )
+                            }
+                            Err(e) => self.status = format!("preferences save failed: {e}"),
+                        }
+                    }
                     ui.label("Camera: right-drag orbit · wheel zoom · WASDQE pan");
                     ui.label("1/2 prev/next color · Ctrl+Z/Y undo/redo · Ctrl+S save · F2 mode");
                 });
@@ -2157,7 +2295,7 @@ impl eframe::App for VoxIceApp {
                         if ui.button("Snap PNG").clicked() {
                             if let Some(m) = self.doc.models.first().cloned() {
                                 let f = self.render_current_frame(&m, self.render_size);
-                                self.save_frame_png(&f, std::path::Path::new("export/snap.png"), "snap");
+                                self.save_frame_png(&f, std::path::Path::new(&self.prefs.export_dir).join("snap.png").as_path(), "snap");
                             }
                         }
                         if ui.button("Turntable 12").clicked() {
@@ -2173,9 +2311,9 @@ impl eframe::App for VoxIceApp {
                                         256,
                                         &vox_render::raycast::RenderOpts::default(),
                                     );
-                                    let p = std::path::PathBuf::from(format!("export/turntable_{i:02}.png"));
+                                    let p = std::path::PathBuf::from(format!("{}/turntable_{i:02}.png", self.prefs.export_dir));
                                     if let Some(img) = image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone()) {
-                                        let _ = std::fs::create_dir_all("export");
+                                        let _ = std::fs::create_dir_all(&self.prefs.export_dir);
                                         let _ = img.save(&p);
                                         last = p.display().to_string();
                                     }
@@ -2193,9 +2331,9 @@ impl eframe::App for VoxIceApp {
                                 for (fr, mid) in &anims {
                                     if let Some(m) = self.doc.models.get(*mid as usize) {
                                         let f = self.render_current_frame(m, 256);
-                                        let p = std::path::PathBuf::from(format!("export/anim_{fr:02}.png"));
+                                        let p = std::path::PathBuf::from(format!("{}/anim_{fr:02}.png", self.prefs.export_dir));
                                         if let Some(img) = image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone()) {
-                                            let _ = std::fs::create_dir_all("export");
+                                            let _ = std::fs::create_dir_all(&self.prefs.export_dir);
                                             let _ = img.save(&p);
                                         }
                                     }

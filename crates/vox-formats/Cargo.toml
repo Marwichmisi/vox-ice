@@ -12,3 +12,6 @@ thiserror.workspace = true
 # PNG only (Context7 /websites/rs_image verified 2026-12-15): palette and
 # sprite IO. JPEG/HDR codecs join with their own format waves.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }
+
+[dev-dependencies]
+vox-ice = { path = "../vox-ice" }

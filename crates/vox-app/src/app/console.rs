@@ -450,7 +450,7 @@ impl VoxIceApp {
             self.status = "o: no model".into();
             return;
         };
-        let dir = std::path::Path::new("export");
+        let dir = std::path::Path::new(&self.prefs.export_dir);
         if let Err(e) = std::fs::create_dir_all(dir) {
             self.status = format!("o: cannot create export/: {e}");
             return;
@@ -461,7 +461,10 @@ impl VoxIceApp {
                 let (obj, mtl) = vox_formats::mesh::export_obj(
                     &self.doc,
                     "model",
-                    &vox_formats::mesh::MeshOptions::default(),
+                    &vox_formats::mesh::MeshOptions {
+                        scale: self.prefs.mesh_scale,
+                        ..Default::default()
+                    },
                 );
                 std::fs::write(base.with_extension("obj"), obj).map_err(|e| e.to_string())?;
                 std::fs::write(base.with_extension("mtl"), mtl).map_err(|e| e.to_string())?;
@@ -470,7 +473,10 @@ impl VoxIceApp {
             "ply" => {
                 let ply = vox_formats::mesh::export_ply(
                     &self.doc,
-                    &vox_formats::mesh::MeshOptions::default(),
+                    &vox_formats::mesh::MeshOptions {
+                        scale: self.prefs.mesh_scale,
+                        ..Default::default()
+                    },
                 );
                 std::fs::write(base.with_extension("ply"), ply).map_err(|e| e.to_string())?;
                 Ok("export/model.ply".into())

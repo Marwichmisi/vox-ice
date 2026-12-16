@@ -82,6 +82,8 @@ enum Cmd {
         fog: f32,
         #[arg(long, default_value_t = 0.0)]
         bloom: f32,
+        #[arg(long)]
+        denoise: bool,
     },
     /// Render a deterministic preview of the first model to PNG.
     RenderPreview {
@@ -539,6 +541,7 @@ fn main() -> Result<()> {
             dof,
             fog,
             bloom,
+            denoise,
         } => {
             let (ice, _) = load(&input)?;
             let model = ice
@@ -566,6 +569,7 @@ fn main() -> Result<()> {
                 dof_radius: dof,
                 fog_density: fog,
                 bloom_threshold: bloom,
+                denoise,
                 ..Default::default()
             };
             let frame = vox_render::render_path(
