@@ -7,6 +7,78 @@ use anyhow::{bail, Context, Result};
 
 use super::{ext, load, write_doc};
 
+/// Shared OBJ/PLY mesh-export options (bundled for signature size).
+pub(super) struct MeshExportArgs {
+    pub(super) scale: Option<f32>,
+    pub(super) cw: bool,
+    pub(super) local: bool,
+    pub(super) axis: Option<String>,
+    pub(super) selection: Option<String>,
+    pub(super) no_merge_faces: bool,
+    pub(super) z_up: bool,
+}
+
+impl MeshExportArgs {
+    fn options(&self) -> Result<vox_formats::mesh::MeshOptions> {
+        let axis = match &self.axis {
+            Some(s) => Some(
+                vox_formats::mesh::AxisMap::parse(s)
+                    .ok_or_else(|| anyhow::anyhow!("invalid axis '{s}' (expected e.g. XZ-Y)"))?,
+            ),
+            None => None,
+        };
+        Ok(vox_formats::mesh::MeshOptions {
+            scale: self.scale.unwrap_or(0.1),
+            y_up: !self.z_up,
+            axis,
+            cw: self.cw,
+            local_space: self.local,
+            merge_faces: !self.no_merge_faces,
+        })
+    }
+
+    /// Restrict the document to the `--selection` model indices.
+    fn select<'a>(
+        &self,
+        doc: &'a vox_core::Document,
+    ) -> Result<std::borrow::Cow<'a, vox_core::Document>> {
+        let Some(sel) = &self.selection else {
+            return Ok(std::borrow::Cow::Borrowed(doc));
+        };
+        let mut models = Vec::new();
+        for part in sel.split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let idx: usize = part
+                .parse()
+                .with_context(|| format!("invalid --selection index '{part}'"))?;
+            let model = doc
+                .models
+                .get(idx)
+                .ok_or_else(|| anyhow::anyhow!("--selection index {idx} out of range"))?;
+            models.push(model.clone());
+        }
+        if models.is_empty() {
+            bail!("--selection named no models");
+        }
+        Ok(std::borrow::Cow::Owned(vox_core::Document {
+            models,
+            palette: doc.palette.clone(),
+            materials: doc.materials.clone(),
+            ..Default::default()
+        }))
+    }
+}
+
+/// Marching-cubes export options subset.
+pub(super) struct McExportArgs {
+    pub(super) scale: Option<f32>,
+    pub(super) cw: bool,
+    pub(super) axis: Option<String>,
+}
+
 pub(super) fn cmd_inspect(path: PathBuf) -> Result<()> {
     let (ice, warnings) = load(&path)?;
     let doc = &ice.document;
@@ -75,26 +147,14 @@ pub(super) fn cmd_convert(input: PathBuf, output: PathBuf) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn cmd_export_obj(
-    input: PathBuf,
-    prefix: PathBuf,
-    no_merge_faces: bool,
-    z_up: bool,
-) -> Result<()> {
+pub(super) fn cmd_export_obj(input: PathBuf, prefix: PathBuf, args: MeshExportArgs) -> Result<()> {
     let (ice, _) = load(&input)?;
+    let doc = args.select(&ice.document)?;
     let name = prefix
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "model".into());
-    let (obj, mtl) = vox_formats::mesh::export_obj(
-        &ice.document,
-        &name,
-        &vox_formats::mesh::MeshOptions {
-            merge_faces: !no_merge_faces,
-            y_up: !z_up,
-            ..Default::default()
-        },
-    );
+    let (obj, mtl) = vox_formats::mesh::export_obj(&doc, &name, &args.options()?);
     let png = vox_formats::palette_png::palette_to_png(&ice.document.palette)
         .context("encoding palette PNG")?;
     std::fs::write(prefix.with_extension("obj"), obj).context("writing .obj")?;
@@ -104,15 +164,10 @@ pub(super) fn cmd_export_obj(
     Ok(())
 }
 
-pub(super) fn cmd_export_ply(input: PathBuf, output: PathBuf, no_merge_faces: bool) -> Result<()> {
+pub(super) fn cmd_export_ply(input: PathBuf, output: PathBuf, args: MeshExportArgs) -> Result<()> {
     let (ice, _) = load(&input)?;
-    let ply = vox_formats::mesh::export_ply(
-        &ice.document,
-        &vox_formats::mesh::MeshOptions {
-            merge_faces: !no_merge_faces,
-            ..Default::default()
-        },
-    );
+    let doc = args.select(&ice.document)?;
+    let ply = vox_formats::mesh::export_ply(&doc, &args.options()?);
     std::fs::write(&output, ply).with_context(|| format!("writing {}", output.display()))?;
     println!("{} -> {} ", input.display(), output.display());
     Ok(())
@@ -310,15 +365,25 @@ pub(super) fn cmd_export_slab(input: PathBuf, output: PathBuf) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn cmd_export_mc(input: PathBuf, output: PathBuf) -> Result<()> {
+pub(super) fn cmd_export_mc(input: PathBuf, output: PathBuf, args: McExportArgs) -> Result<()> {
     let (ice, _) = load(&input)?;
     let model = ice
         .document
         .models
         .first()
         .ok_or_else(|| anyhow::anyhow!("no models"))?;
+    let axis = match &args.axis {
+        Some(s) => Some(
+            vox_formats::mesh::AxisMap::parse(s)
+                .ok_or_else(|| anyhow::anyhow!("invalid axis '{s}' (expected e.g. XYZ)"))?,
+        ),
+        None => None,
+    };
     let opts = vox_formats::mesh::MeshOptions {
+        scale: args.scale.unwrap_or(0.1),
         y_up: false,
+        axis,
+        cw: args.cw,
         ..Default::default()
     };
     let ply = vox_formats::mc::export_mc_ply(model, &ice.document.palette, &opts);

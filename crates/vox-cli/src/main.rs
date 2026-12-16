@@ -35,6 +35,21 @@ enum Cmd {
         /// Y-up (XZ-Y) axis mapping (default on in library opts)
         #[arg(long)]
         z_up: bool,
+        /// Coordinate scale (default 0.1, reference io scale)
+        #[arg(long)]
+        scale: Option<f32>,
+        /// Clockwise winding (reference cw = 1)
+        #[arg(long)]
+        cw: bool,
+        /// Model-local coordinates (ignore scene transforms)
+        #[arg(long)]
+        local: bool,
+        /// Axis map e.g. XZ-Y or XYZ (overrides --z-up legacy)
+        #[arg(long)]
+        axis: Option<String>,
+        /// Comma-separated model indices to export (e.g. 0,2)
+        #[arg(long)]
+        selection: Option<String>,
     },
     /// Export ASCII PLY (voxel cubes with palette vertex colors).
     ExportPly {
@@ -43,6 +58,21 @@ enum Cmd {
         /// Disable coplanar face merging (default on, see ExportObj)
         #[arg(long)]
         no_merge_faces: bool,
+        /// Coordinate scale (default 0.1)
+        #[arg(long)]
+        scale: Option<f32>,
+        /// Clockwise winding (reference cw = 1)
+        #[arg(long)]
+        cw: bool,
+        /// Model-local coordinates (ignore scene transforms)
+        #[arg(long)]
+        local: bool,
+        /// Axis map e.g. XYZ or XZ-Y
+        #[arg(long)]
+        axis: Option<String>,
+        /// Comma-separated model indices to export (e.g. 0,2)
+        #[arg(long)]
+        selection: Option<String>,
     },
     /// Export the document palette as a 256x1 PNG.
     ExportPalette { input: PathBuf, output: PathBuf },
@@ -92,7 +122,19 @@ enum Cmd {
     /// Export the first model as Slab6.
     ExportSlab { input: PathBuf, output: PathBuf },
     /// Export the first model as marching-cubes PLY.
-    ExportMc { input: PathBuf, output: PathBuf },
+    ExportMc {
+        input: PathBuf,
+        output: PathBuf,
+        /// Coordinate scale (default 0.1)
+        #[arg(long)]
+        scale: Option<f32>,
+        /// Clockwise winding (reference cw = 1)
+        #[arg(long)]
+        cw: bool,
+        /// Axis map e.g. XYZ (default, Z-up) or XZ-Y
+        #[arg(long)]
+        axis: Option<String>,
+    },
     /// Path-trace the first model to PNG (CPU, deterministic seed).
     RenderPt {
         input: PathBuf,
