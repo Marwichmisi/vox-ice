@@ -6,7 +6,9 @@ use super::*;
 impl VoxIceApp {
     pub(super) fn console_export(&mut self, fmt: Option<&str>) {
         let Some(fmt) = fmt else {
-            self.status = "o needs a format (obj|obj-sel|ply|mc|xraw|slab|qb|vox|ice)".into();
+            self.status =
+                "o needs a format (obj|obj-sel|ply|mc|xraw|slab|qb|vox|ice|2d|iso|slice|cube|pcl)"
+                    .into();
             return;
         };
         let model = self.doc.models.first().cloned();
@@ -106,6 +108,54 @@ impl VoxIceApp {
                 )
                 .map_err(|e| e.to_string())?;
                 Ok("export/model.qb".into())
+            }
+            "2d" => {
+                let bytes = vox_formats::sprite2d::export_sprite_2d_png(&self.doc, 16, true, false)
+                    .map_err(|e| e.to_string())?;
+                std::fs::write(dir.join("model_2d.png"), bytes).map_err(|e| e.to_string())?;
+                Ok("export/model_2d.png".into())
+            }
+            "iso" => {
+                let bytes = vox_formats::iso::export_iso_png_ex(
+                    &self.doc,
+                    &vox_formats::iso::IsoParams::default(),
+                )
+                .map_err(|e| e.to_string())?;
+                std::fs::write(dir.join("model_iso.png"), bytes).map_err(|e| e.to_string())?;
+                Ok("export/model_iso.png".into())
+            }
+            "slice" => {
+                let bytes =
+                    vox_formats::volumes::export_slice_png(&self.doc).map_err(|e| e.to_string())?;
+                std::fs::write(dir.join("model_slice.png"), bytes).map_err(|e| e.to_string())?;
+                Ok("export/model_slice.png".into())
+            }
+            "cube" => {
+                let (obj, mtl) = vox_formats::volumes::export_cubes_obj(
+                    &self.doc,
+                    "model",
+                    0.1,
+                    &vox_formats::mesh::MeshOptions {
+                        scale: self.prefs.mesh_scale,
+                        cw: self.prefs.io_cw,
+                        ..Default::default()
+                    },
+                );
+                std::fs::write(dir.join("model_cube.obj"), obj).map_err(|e| e.to_string())?;
+                std::fs::write(dir.join("model_cube.mtl"), mtl).map_err(|e| e.to_string())?;
+                Ok("export/model_cube.obj (+mtl)".into())
+            }
+            "pcl" => {
+                let ply = vox_formats::volumes::export_points_ply(
+                    &self.doc,
+                    &vox_formats::mesh::MeshOptions {
+                        scale: self.prefs.mesh_scale,
+                        ..Default::default()
+                    },
+                    [0.0; 3],
+                );
+                std::fs::write(dir.join("model_pcl.ply"), ply).map_err(|e| e.to_string())?;
+                Ok("export/model_pcl.ply".into())
             }
             "vox" => {
                 std::fs::write(

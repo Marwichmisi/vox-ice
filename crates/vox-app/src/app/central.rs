@@ -108,7 +108,81 @@ impl VoxIceApp {
                     }
                     // Left-click / drag editing (marquee handled by drag bounds).
                     if self.world_mode {
-                        if response.drag_started_by(PointerButton::Primary) {
+                        // World brushes (b_obj): marquee select,
+                        // wrap placement, pattern placement; Move
+                        // keeps the drag logic below.
+                        match self.world_brush {
+                            WorldBrush::Marquee => {
+                                if response.drag_started_by(PointerButton::Primary) {
+                                    self.marquee_start = response.interact_pointer_pos();
+                                }
+                                if response.drag_stopped_by(PointerButton::Primary) {
+                                    if let (Some(start), Some(end)) =
+                                        (self.marquee_start.take(), response.interact_pointer_pos())
+                                    {
+                                        let (sh, al) = ui
+                                            .ctx()
+                                            .input(|i| (i.modifiers.shift, i.modifiers.alt));
+                                        self.finish_world_marquee(rect, start, end, sh, al);
+                                    }
+                                }
+                            }
+                            WorldBrush::Wrap => {
+                                if response.drag_started_by(PointerButton::Primary) {
+                                    if let Some(pos) = response.interact_pointer_pos() {
+                                        if let Some(pick) = self.pick_at(rect, pos) {
+                                            if let Some(tid) = pick.transform_id {
+                                                self.selected_node = Some(tid);
+                                                self.world_wrap_selected();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            WorldBrush::Pattern => {
+                                if response.drag_started_by(PointerButton::Primary) {
+                                    if let Some(pos) = response.interact_pointer_pos() {
+                                        if let Some((origin, dir)) = self.ray_at(rect, pos) {
+                                            let mut placed: Option<[i32; 3]> = None;
+                                            if dir[2] < -1e-4 {
+                                                let t = -origin[2] / dir[2];
+                                                if t > 0.0 {
+                                                    placed = Some([
+                                                        (origin[0] + dir[0] * t).round() as i32,
+                                                        (origin[1] + dir[1] * t).round() as i32,
+                                                        0,
+                                                    ]);
+                                                }
+                                            }
+                                            if let Some(trans) = placed {
+                                                let mid = self.pattern_model as i32;
+                                                let layer = self.selected_layer;
+                                                let mut new_tid: Option<i32> = None;
+                                                self.apply_scene_op("Place pattern", |gr| {
+                                                    let tid = vox_core::world::add_object(
+                                                        gr, mid, layer, trans,
+                                                    );
+                                                    new_tid = Some(tid);
+                                                    tid >= 0
+                                                });
+                                                if let Some(nt) = new_tid {
+                                                    self.selected_node = Some(nt);
+                                                    self.status =
+                                                        format!("pattern placed (object {nt})");
+                                                }
+                                            } else {
+                                                self.status =
+                                                    "pattern: click below the horizon".into();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            WorldBrush::Move => {}
+                        }
+                        if self.world_brush == WorldBrush::Move
+                            && response.drag_started_by(PointerButton::Primary)
+                        {
                             if let Some(pos) = response.interact_pointer_pos() {
                                 if let (Some(pick), Some((origin, dir))) =
                                     (self.pick_at(rect, pos), self.ray_at(rect, pos))
@@ -135,7 +209,9 @@ impl VoxIceApp {
                                     }
                                 }
                             }
-                        } else if response.drag_stopped_by(PointerButton::Primary) {
+                        } else if self.world_brush == WorldBrush::Move
+                            && response.drag_stopped_by(PointerButton::Primary)
+                        {
                             if let (Some((tid, start_w, _start_t)), Some(end_pos)) =
                                 (self.drag_obj.take(), response.interact_pointer_pos())
                             {

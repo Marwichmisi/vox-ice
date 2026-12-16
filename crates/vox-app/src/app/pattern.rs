@@ -114,6 +114,25 @@ impl VoxIceApp {
                     .map(|m| (m, Some(pal)))
                     .map_err(|e| e.to_string())
             }
+            "ice" => vox_ice::read_ice(&bytes)
+                .map(|r| {
+                    let pal = r.document.palette.clone();
+                    (
+                        r.document
+                            .models
+                            .into_iter()
+                            .next()
+                            .unwrap_or_else(|| Model::new([1, 1, 1]).unwrap()),
+                        Some(pal),
+                    )
+                })
+                .map_err(|e| e.to_string()),
+            "qb" => vox_formats::qb::parse_qb(&bytes)
+                .map(|img| (img.model, Some(img.palette)))
+                .map_err(|e| e.to_string()),
+            "xraw" => vox_formats::xraw::parse_xraw(&bytes)
+                .map(|img| (img.model, Some(img.palette)))
+                .map_err(|e| e.to_string()),
             _ => Err(format!("unsupported pattern extension .{ext}")),
         };
         match loaded {

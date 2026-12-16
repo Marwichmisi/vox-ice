@@ -58,6 +58,13 @@ fn boolean_ops() {
     assert_eq!(s.voxel_count(), 0);
     let r = boolean_models(&a, &b, [0, 0, 0], BoolOp::Replace).unwrap();
     assert_eq!(r.get(0, 0, 0).unwrap(), 9);
+    // Negative offset: result origin shifts to lo = offset so the
+    // caller places the transform at ta + lo (world-space boolean
+    // in the app relies on this convention).
+    let neg = boolean_models(&a, &b, [-1, 0, 0], BoolOp::Union).unwrap();
+    assert_eq!(neg.size(), [3, 2, 2]);
+    assert_eq!(neg.get(0, 0, 0).unwrap(), 9, "B at shifted origin");
+    assert_eq!(neg.get(1, 0, 0).unwrap(), 3, "A at -lo");
 }
 
 #[test]

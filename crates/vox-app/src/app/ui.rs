@@ -15,8 +15,36 @@ impl eframe::App for VoxIceApp {
                 })
                 .collect()
         });
-        if let Some(p) = dropped.first() {
-            self.load_from(p);
+        for p in &dropped {
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            match ext.as_str() {
+                "vox" | "ice" if !self.world_mode => {
+                    self.load_from(p);
+                    break;
+                }
+                "vox" | "ice" | "obj" | "png" | "jpg" | "jpeg" | "qb" | "xraw" => {
+                    // Model drop: load as pattern; in world mode
+                    // also place it into the scene (reference
+                    // pattern preview drag & drop).
+                    self.pattern_path = p.display().to_string();
+                    let before = self.pattern_model;
+                    self.load_pattern_file_from(p);
+                    if self.world_mode && self.pattern_model != before {
+                        let mid = self.pattern_model as i32;
+                        let layer = self.selected_layer;
+                        self.apply_scene_op("Drop model into scene", |gr| {
+                            vox_core::world::add_object(gr, mid, layer, [0, 0, 0]) >= 0
+                        });
+                    }
+                }
+                _ => {
+                    self.status = format!("drop ignored: unsupported .{ext}");
+                }
+            }
         }
         self.drain_window_snap();
         if let Some(f) = self.denoise_pending.take() {

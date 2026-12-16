@@ -108,6 +108,9 @@ impl VoxIceApp {
         if self.exec_model_cmd(cmd, &parts, midx) {
             return;
         }
+        if self.exec_world_cmd(cmd, &parts) {
+            return;
+        }
         match *cmd {
             "help" => {
                 self.status = "console: set pt_mode|cam_slot|pt_b_*|rm_b_*|b_mirror_*|b_axis_* · cam focus|face|x|y|z · sel_all|sel_none|sel_inv · copy|cut|paste · zero|full|fill|inv · size|shrink|fit · flip|loop|rot90|rot|scale|x2|xh|repeat|mir|dia <axis> · dil|ero|flood · xs <path> · task stop|status · denoise exec|save|close [name] · o <fmt> · lay_name <id> <name>".into();
@@ -150,6 +153,36 @@ impl VoxIceApp {
                         self.status = "cam_slot needs 0..9".into();
                     }
                 }
+                Some("b_mode") => match arg(2) {
+                    Some("vox") => self.brush_mode = BrushMode::Vox,
+                    Some("face") => self.brush_mode = BrushMode::Face,
+                    Some("box") => self.brush_mode = BrushMode::Box,
+                    Some("geo") => self.brush_mode = BrushMode::GeoLine,
+                    Some("code") => self.brush_mode = BrushMode::Code,
+                    Some("pattern") => self.brush_mode = BrushMode::Pattern,
+                    _ => {
+                        self.status = "b_mode: vox|face|box|geo|code|pattern".into();
+                    }
+                },
+                Some("b_type") => match arg(2) {
+                    Some("attach") => self.tool = Tool::Attach,
+                    Some("erase") => self.tool = Tool::Erase,
+                    Some("paint") => self.tool = Tool::Paint,
+                    Some("msel") => self.brush_mode = BrushMode::Marquee,
+                    Some("asel") => self.brush_mode = BrushMode::Select,
+                    _ => {
+                        self.status = "b_type: attach|erase|paint|msel|asel".into();
+                    }
+                },
+                Some("b_obj") => match arg(2) {
+                    Some("move") => self.world_brush = WorldBrush::Move,
+                    Some("msel") => self.world_brush = WorldBrush::Marquee,
+                    Some("wrap") => self.world_brush = WorldBrush::Wrap,
+                    Some("patt") => self.world_brush = WorldBrush::Pattern,
+                    _ => {
+                        self.status = "b_obj: move|msel|wrap|patt".into();
+                    }
+                },
                 Some(var)
                     if var.starts_with("pt_b_")
                         || var.starts_with("rm_b_")

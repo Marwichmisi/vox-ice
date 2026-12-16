@@ -192,10 +192,22 @@ impl VoxIceApp {
                 dir,
                 frame_arg,
             )?;
+            // Inside an entered group, picks outside it do not
+            // select (olevel scoping, W-02).
+            let scoped_out = if self.world_mode {
+                match (self.entered_group, graph.as_ref()) {
+                    (Some(gid), Some(gr)) => {
+                        !super::world_ops::is_descendant_of(gr, sh.transform_id, gid)
+                    }
+                    _ => false,
+                }
+            } else {
+                false
+            };
             return Some(Pick {
                 midx: sh.model_id,
                 hit: sh.local,
-                transform_id: Some(sh.transform_id),
+                transform_id: (!scoped_out).then_some(sh.transform_id),
             });
         }
         let h = vox_render::pick_voxel(&self.doc.models[0], origin, dir)?;

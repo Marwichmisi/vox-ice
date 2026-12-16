@@ -225,23 +225,33 @@ impl VoxIceApp {
     }
 
     /// World boolean (`union/intersect/subtract/replace`): combine
-    /// the selected object (A) with the other multi-selected object
-    /// (B, Shift+click in the outline), offset by their frame-0
-    /// translation difference; the result becomes a new object at
-    /// A's transform.
+    /// the selected object (A) with every other multi-selected
+    /// object (B, Shift+click in the outline) in **world space**
+    /// (frame-0 rotations/translations applied), sequentially.
+    /// Colour/precedence mirrors `world::boolean_models`: A wins
+    /// Union/Intersect, B wins Replace inside its world bbox.
+    /// The result becomes a new object in A's local space/rotation.
     pub(super) fn world_boolean(&mut self, op: vox_core::world::BoolOp) {
         let Some(a_id) = self.selected_node else {
             self.status = "boolean: select an object first".into();
             return;
         };
-        let Some(b_id) = self.multi_sel.iter().copied().find(|x| *x != a_id) else {
-            self.status = "boolean: Shift+click a second object in the outline".into();
+        let b_ids: Vec<i32> = self
+            .multi_sel
+            .iter()
+            .copied()
+            .filter(|x| *x != a_id)
+            .collect();
+        if b_ids.is_empty() {
+            self.status = "boolean: Shift+click operand object(s) in the outline".into();
             return;
-        };
+        }
         let Ok(g) = vox_core::scene::parse_scene(&self.doc.raw_chunks) else {
             return;
         };
-        let bound = |g: &vox_core::scene::SceneGraph, tid: i32| -> Option<(i32, [i32; 3], i32)> {
+        // (model_id, rotation, translation, layer) for a leaf object.
+        type Bound = (i32, [[i32; 3]; 3], [i32; 3], i32);
+        let bound = |tid: i32| -> Option<Bound> {
             let vox_core::scene::Node::Transform {
                 child_id,
                 frames,
@@ -255,36 +265,136 @@ impl VoxIceApp {
                 return None;
             };
             let mid = models.first().map(|m| m.0)?;
-            let t = frames.first().map(|f| f.translation).unwrap_or([0; 3]);
-            Some((mid, t, *layer_id))
+            let f = frames.first();
+            Some((
+                mid,
+                f.map(|f| f.rotation)
+                    .unwrap_or([[1, 0, 0], [0, 1, 0], [0, 0, 1]]),
+                f.map(|f| f.translation).unwrap_or([0; 3]),
+                *layer_id,
+            ))
         };
-        let (Some((amid, ta, layer_a)), Some((bmid, tb, _))) = (bound(&g, a_id), bound(&g, b_id))
-        else {
-            self.status = "boolean: both selections must be objects".into();
+        let Some((amid, rot_a, ta, layer_a)) = bound(a_id) else {
+            self.status = "boolean: selection is not an object".into();
             return;
         };
-        let (Some(ma), Some(mb)) = (
-            self.doc.models.get(amid as usize).cloned(),
-            self.doc.models.get(bmid as usize).cloned(),
-        ) else {
+        let Some(ma) = self.doc.models.get(amid as usize).cloned() else {
             return;
         };
-        let offset = [tb[0] - ta[0], tb[1] - ta[1], tb[2] - ta[2]];
-        let result = match vox_core::world::boolean_models(&ma, &mb, offset, op) {
-            Ok(m) => m,
-            Err(e) => {
-                self.status = format!("boolean refused: {e}");
-                return;
+        type Cell = [i32; 3];
+        let apply_rt = |rot: &[[i32; 3]; 3], t: [i32; 3], p: Cell| -> Cell {
+            [
+                rot[0][0] * p[0] + rot[0][1] * p[1] + rot[0][2] * p[2] + t[0],
+                rot[1][0] * p[0] + rot[1][1] * p[1] + rot[1][2] * p[2] + t[1],
+                rot[2][0] * p[0] + rot[2][1] * p[1] + rot[2][2] * p[2] + t[2],
+            ]
+        };
+        let world_map = |model: &vox_core::Model,
+                         rot: &[[i32; 3]; 3],
+                         t: [i32; 3]|
+         -> std::collections::HashMap<Cell, u8> {
+            model
+                .voxels()
+                .map(|v| {
+                    (
+                        apply_rt(rot, t, [v.x as i32, v.y as i32, v.z as i32]),
+                        v.index,
+                    )
+                })
+                .collect()
+        };
+        let mut result: std::collections::HashMap<Cell, u8> = world_map(&ma, &rot_a, ta);
+        for b_id in &b_ids {
+            let Some((bmid, rot_b, tb, _)) = bound(*b_id) else {
+                continue;
+            };
+            let Some(mb) = self.doc.models.get(bmid as usize).cloned() else {
+                continue;
+            };
+            let bv = world_map(&mb, &rot_b, tb);
+            // World bbox of B's model box (8 transformed corners).
+            let bs = mb.size();
+            let mut blo = [i32::MAX; 3];
+            let mut bhi = [i32::MIN; 3];
+            for mask in 0..8u32 {
+                let c = [
+                    if mask & 1 != 0 { bs[0] as i32 - 1 } else { 0 },
+                    if mask & 2 != 0 { bs[1] as i32 - 1 } else { 0 },
+                    if mask & 4 != 0 { bs[2] as i32 - 1 } else { 0 },
+                ];
+                let w = apply_rt(&rot_b, tb, c);
+                for a in 0..3 {
+                    blo[a] = blo[a].min(w[a]);
+                    bhi[a] = bhi[a].max(w[a]);
+                }
             }
+            let in_b = |p: &Cell| {
+                p[0] >= blo[0]
+                    && p[1] >= blo[1]
+                    && p[2] >= blo[2]
+                    && p[0] <= bhi[0]
+                    && p[1] <= bhi[1]
+                    && p[2] <= bhi[2]
+            };
+            result = match op {
+                vox_core::world::BoolOp::Union => {
+                    let mut out = bv.clone();
+                    out.extend(result);
+                    out
+                }
+                vox_core::world::BoolOp::Intersect => result
+                    .into_iter()
+                    .filter(|(p, _)| bv.contains_key(p))
+                    .collect(),
+                vox_core::world::BoolOp::Subtract => {
+                    result.retain(|p, _| !bv.contains_key(p));
+                    result
+                }
+                vox_core::world::BoolOp::Replace => {
+                    let mut out: std::collections::HashMap<Cell, u8> =
+                        result.into_iter().filter(|(p, _)| !in_b(p)).collect();
+                    out.extend(bv);
+                    out
+                }
+            };
+        }
+        // Back to A-local space; result origin at A-transform + R*lo.
+        let inv = |w: &Cell| -> Cell {
+            let d = [w[0] - ta[0], w[1] - ta[1], w[2] - ta[2]];
+            [
+                rot_a[0][0] * d[0] + rot_a[1][0] * d[1] + rot_a[2][0] * d[2],
+                rot_a[0][1] * d[0] + rot_a[1][1] * d[1] + rot_a[2][1] * d[2],
+                rot_a[0][2] * d[0] + rot_a[1][2] * d[1] + rot_a[2][2] * d[2],
+            ]
         };
-        let size = result.size();
-        let voxels: Vec<VoxelEdit> = result
-            .voxels()
-            .map(|v| VoxelEdit {
-                x: v.x,
-                y: v.y,
-                z: v.z,
-                index: v.index,
+        let local: Vec<(Cell, u8)> = result.iter().map(|(p, i)| (inv(p), *i)).collect();
+        let (lo, size) = if local.is_empty() {
+            ([0; 3], [1, 1, 1])
+        } else {
+            let mut lo = [i32::MAX; 3];
+            let mut hi = [i32::MIN; 3];
+            for (p, _) in &local {
+                for a in 0..3 {
+                    lo[a] = lo[a].min(p[a]);
+                    hi[a] = hi[a].max(p[a]);
+                }
+            }
+            (
+                lo,
+                [
+                    (hi[0] - lo[0] + 1) as u32,
+                    (hi[1] - lo[1] + 1) as u32,
+                    (hi[2] - lo[2] + 1) as u32,
+                ],
+            )
+        };
+        let voxels: Vec<VoxelEdit> = local
+            .iter()
+            .map(|(p, idx)| VoxelEdit {
+                x: (p[0] - lo[0]) as u8,
+                y: (p[1] - lo[1]) as u8,
+                z: (p[2] - lo[2]) as u8,
+                index: *idx,
             })
             .collect();
         if vox_core::apply(
@@ -307,11 +417,16 @@ impl VoxIceApp {
                 voxels,
             },
         );
+        let new_trans = apply_rt(&rot_a, ta, lo);
         let mut new_tid: Option<i32> = None;
         self.apply_scene_op("boolean", |gr| {
-            let tid = vox_core::world::add_object(gr, new_mid, layer_a, ta);
+            let tid = vox_core::world::add_object(gr, new_mid, layer_a, new_trans);
+            if tid < 0 {
+                return false;
+            }
+            let ok = vox_core::world::set_transform_frame0(gr, tid, rot_a, new_trans);
             new_tid = Some(tid);
-            tid >= 0
+            ok
         });
         if let Some(nt) = new_tid {
             self.selected_node = Some(nt);

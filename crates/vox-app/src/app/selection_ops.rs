@@ -144,62 +144,7 @@ impl VoxIceApp {
                 }
             }
             if ui.button("Wrap Object").clicked() {
-                if let Some(tid) = self.selected_node {
-                    let msize = self.selected_model_size(graph, tid);
-                    let src_mid = graph.node(tid).and_then(|n| {
-                        if let vox_core::scene::Node::Transform { child_id, .. } = n {
-                            graph.node(*child_id).and_then(|s| {
-                                if let vox_core::scene::Node::Shape { models, .. } = s {
-                                    models.first().map(|m| m.0)
-                                } else {
-                                    None
-                                }
-                            })
-                        } else {
-                            None
-                        }
-                    });
-                    // Wrap spacing (b_wrap_space_x/y/z): a 0
-                    // axis falls back to the model extent.
-                    let sp = [
-                        if self.wrap_space[0] != 0 {
-                            self.wrap_space[0]
-                        } else {
-                            msize[0] as i32
-                        },
-                        if self.wrap_space[1] != 0 {
-                            self.wrap_space[1]
-                        } else {
-                            msize[1] as i32
-                        },
-                        if self.wrap_space[2] != 0 {
-                            self.wrap_space[2]
-                        } else {
-                            msize[2] as i32
-                        },
-                    ];
-                    let dzs: Vec<i32> = if self.wrap_space[2] != 0 {
-                        vec![-1, 0, 1]
-                    } else {
-                        vec![0]
-                    };
-                    if let Some(mid) = src_mid {
-                        for dz in &dzs {
-                            for dy in -1i32..=1 {
-                                for dx in -1i32..=1 {
-                                    if dx == 0 && dy == 0 && *dz == 0 {
-                                        continue;
-                                    }
-                                    let delta = [dx * sp[0], dy * sp[1], dz * sp[2]];
-                                    self.apply_scene_op("Wrap Object", |g| {
-                                        vox_core::world::duplicate_object(g, tid, mid, delta)
-                                            .is_some()
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
+                self.world_wrap_selected();
             }
             ui.horizontal(|ui| {
                 ui.label("Wrap spacing (0=model size):");

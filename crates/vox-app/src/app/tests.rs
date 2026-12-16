@@ -213,3 +213,90 @@ fn autosave_path_follows_project_folder() {
     app.current_path = Some(PathBuf::from("/tmp/proj/scene.vox"));
     assert_eq!(app.autosave_path(), PathBuf::from("/tmp/proj/autosave.vox"));
 }
+
+/// Rotated A (rotZ +90 at [10,0,0], voxels idx2 along local +x)
+/// vs identity B (idx3) overlapping A's second voxel in world.
+fn rotated_two_object_app() -> (VoxIceApp, i32, i32) {
+    let mut app = VoxIceApp::default();
+    let mut a = Model::new([2, 1, 1]).unwrap();
+    a.set(0, 0, 0, 2).unwrap();
+    a.set(1, 0, 0, 2).unwrap();
+    let mut b = Model::new([1, 1, 1]).unwrap();
+    b.set(0, 0, 0, 3).unwrap();
+    app.doc.models = vec![a, b];
+    let mut g = SceneGraph {
+        nodes: vec![],
+        layers: vec![],
+    };
+    let t1 = vox_core::world::add_object(&mut g, 0, 0, [10, 0, 0]);
+    let t2 = vox_core::world::add_object(&mut g, 1, 0, [10, 1, 0]);
+    let rot_z90 = vox_core::world::quarter_turn(2, 1);
+    assert!(vox_core::world::set_transform_frame0(
+        &mut g,
+        t1,
+        rot_z90,
+        [10, 0, 0]
+    ));
+    app.doc.raw_chunks = vox_core::world::with_scene_chunks(vec![], &g);
+    app.selected_node = Some(t1);
+    app.multi_sel = vec![t2];
+    (app, t1, t2)
+}
+
+#[test]
+fn world_boolean_rotated_ops() {
+    use vox_core::world::BoolOp;
+    // Union: A wins the overlap (world (10,1,0) -> local (1,0,0)).
+    let (mut app, _t1, _t2) = rotated_two_object_app();
+    app.world_boolean(BoolOp::Union);
+    let r = &app.doc.models[2];
+    assert_eq!(r.voxel_count(), 2);
+    assert_eq!(r.get(0, 0, 0).unwrap(), 2);
+    assert_eq!(r.get(1, 0, 0).unwrap(), 2);
+    // Result object keeps A's rotation/translation.
+    let g = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    let nt = app.selected_node.unwrap();
+    match g.node(nt) {
+        Some(vox_core::scene::Node::Transform { frames, .. }) => {
+            assert_eq!(frames[0].rotation, vox_core::world::quarter_turn(2, 1));
+            assert_eq!(frames[0].translation, [10, 0, 0]);
+        }
+        _ => panic!("boolean result must be a transform"),
+    }
+    // Intersect: only the overlap cell survives (A colour).
+    let (mut app, _, _) = rotated_two_object_app();
+    app.world_boolean(BoolOp::Intersect);
+    let r = &app.doc.models[2];
+    assert_eq!(r.voxel_count(), 1);
+    assert_eq!(r.get(0, 0, 0).unwrap(), 2);
+    // Subtract: A minus overlap leaves the first voxel.
+    let (mut app, _, _) = rotated_two_object_app();
+    app.world_boolean(BoolOp::Subtract);
+    let r = &app.doc.models[2];
+    assert_eq!(r.voxel_count(), 1);
+    assert_eq!(r.get(0, 0, 0).unwrap(), 2);
+}
+
+#[test]
+fn console_world_commands_copy_paste_and_astep() {
+    let (mut app, t1, _t2) = two_object_app();
+    app.exec_console("ocopy");
+    assert!(app.obj_clipboard.is_some(), "status: {}", app.status);
+    app.exec_console("opaste");
+    assert_eq!(app.doc.models.len(), 3, "deep paste clones model");
+    assert_ne!(app.selected_node, Some(t1));
+
+    // astep over a packed animation.
+    let mut app2 = VoxIceApp::default();
+    app2.exec_console("opack");
+    app2.exec_console("aadd");
+    let n = vox_core::scene::parse_scene(&app2.doc.raw_chunks)
+        .map(|g| vox_core::world::animation_models(&g).len())
+        .unwrap_or(0);
+    assert!(n >= 2, "opack+aadd frames: {n}");
+    let f0 = app2.anim_frame;
+    app2.exec_console("astep time -1");
+    assert_ne!(app2.anim_frame, f0, "astep moves the playhead");
+    app2.exec_console("cmd undo");
+    app2.exec_console("cmd redo");
+}

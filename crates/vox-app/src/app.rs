@@ -22,6 +22,7 @@ use self::keymaps::{key_from_name, key_name_of};
 mod console;
 mod console_model;
 mod console_scene;
+mod console_world;
 mod edit;
 mod gizmo;
 mod modify;

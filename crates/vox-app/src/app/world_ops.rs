@@ -135,6 +135,27 @@ impl VoxIceApp {
     /// Object selection sets (`osel_all/inv 0|1`): mode 0 = root-level
     /// nodes, mode 1 = every transform in the graph.
     fn osel_set(&self, g: &vox_core::scene::SceneGraph, mode: i32) -> Vec<i32> {
+        // Inside an entered group (olevel), mode 0 selects that
+        // group's descendant transforms instead of scene roots.
+        if mode == 0 {
+            if let Some(gid) = self
+                .entered_group
+                .filter(|gid| matches!(g.node(*gid), Some(vox_core::scene::Node::Group { .. })))
+            {
+                return g
+                    .nodes
+                    .iter()
+                    .filter_map(|n| match n {
+                        vox_core::scene::Node::Transform { id, .. }
+                            if is_descendant_of(g, *id, gid) =>
+                        {
+                            Some(*id)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+        }
         if mode == 1 {
             return g
                 .nodes
@@ -191,4 +212,206 @@ impl VoxIceApp {
         self.selected_node = self.multi_sel.first().copied();
         self.status = format!("selected {} object(s)", self.multi_sel.len());
     }
+    /// Wrap the selected object 3x3 (reference Wrap tool): clone
+    /// it at `wrap_space` offsets (0 axis = model extent).
+    pub(super) fn world_wrap_selected(&mut self) {
+        let Some(tid) = self.selected_node else {
+            self.status = "wrap: select an object first".into();
+            return;
+        };
+        let Ok(graph) = vox_core::scene::parse_scene(&self.doc.raw_chunks) else {
+            return;
+        };
+        let msize = self.selected_model_size(&graph, tid);
+        let src_mid = graph.node(tid).and_then(|n| {
+            if let vox_core::scene::Node::Transform { child_id, .. } = n {
+                graph.node(*child_id).and_then(|sh| {
+                    if let vox_core::scene::Node::Shape { models, .. } = sh {
+                        models.first().map(|m| m.0)
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            }
+        });
+        let Some(mid) = src_mid else {
+            self.status = "wrap: selection is not an object".into();
+            return;
+        };
+        let sp = [
+            if self.wrap_space[0] != 0 {
+                self.wrap_space[0]
+            } else {
+                msize[0] as i32
+            },
+            if self.wrap_space[1] != 0 {
+                self.wrap_space[1]
+            } else {
+                msize[1] as i32
+            },
+            if self.wrap_space[2] != 0 {
+                self.wrap_space[2]
+            } else {
+                msize[2] as i32
+            },
+        ];
+        let dzs: Vec<i32> = if self.wrap_space[2] != 0 {
+            vec![-1, 0, 1]
+        } else {
+            vec![0]
+        };
+        for dz in &dzs {
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    if dx == 0 && dy == 0 && *dz == 0 {
+                        continue;
+                    }
+                    let delta = [dx * sp[0], dy * sp[1], dz * sp[2]];
+                    self.apply_scene_op("Wrap Object", |gr| {
+                        vox_core::world::duplicate_object(gr, tid, mid, delta).is_some()
+                    });
+                }
+            }
+        }
+    }
+
+    /// World marquee select (`b_obj msel`): select leaf transforms
+    /// whose world origin projects inside the drag rectangle.
+    /// Plain replaces, SHIFT adds, SHIFT+ALT removes.
+    pub(super) fn finish_world_marquee(
+        &mut self,
+        rect: egui::Rect,
+        start: egui::Pos2,
+        end: egui::Pos2,
+        shift: bool,
+        alt: bool,
+    ) {
+        let Ok(g) = vox_core::scene::parse_scene(&self.doc.raw_chunks) else {
+            return;
+        };
+        let b = crate::camera::scene_basis(&self.camera, rect, &self.doc, &g);
+        let (x0, x1) = (start.x.min(end.x), start.x.max(end.x));
+        let (y0, y1) = (start.y.min(end.y), start.y.max(end.y));
+        let mut hits: Vec<i32> = Vec::new();
+        for n in &g.nodes {
+            let vox_core::scene::Node::Transform { id, child_id, .. } = n else {
+                continue;
+            };
+            if !matches!(g.node(*child_id), Some(vox_core::scene::Node::Shape { .. })) {
+                continue;
+            }
+            if let Some(gid) = self.entered_group {
+                if !is_descendant_of(&g, *id, gid) {
+                    continue;
+                }
+            }
+            let o = world_origin_of(&g, *id);
+            let (pos, _) = crate::camera::project(&b, rect, o);
+            if pos.x >= x0 && pos.x <= x1 && pos.y >= y0 && pos.y <= y1 {
+                hits.push(*id);
+            }
+        }
+        if shift && alt {
+            self.multi_sel.retain(|x| !hits.contains(x));
+        } else if shift {
+            for h in hits {
+                if !self.multi_sel.contains(&h) {
+                    self.multi_sel.push(h);
+                }
+            }
+        } else {
+            self.multi_sel = hits;
+        }
+        if !self.multi_sel.contains(&self.selected_node.unwrap_or(-1)) {
+            self.selected_node = self.multi_sel.first().copied();
+        }
+        self.status = format!("world marquee: {} object(s)", self.multi_sel.len());
+    }
+}
+
+/// Parent node id of `id` (group for children, transform for its
+/// shape child), if any.
+pub(super) fn parent_of(graph: &vox_core::scene::SceneGraph, id: i32) -> Option<i32> {
+    for n in &graph.nodes {
+        match n {
+            vox_core::scene::Node::Group {
+                id: gid, children, ..
+            } => {
+                if children.contains(&id) {
+                    return Some(*gid);
+                }
+            }
+            vox_core::scene::Node::Transform {
+                id: tid, child_id, ..
+            } => {
+                if *child_id == id {
+                    return Some(*tid);
+                }
+            }
+            vox_core::scene::Node::Shape { .. } => {}
+        }
+    }
+    None
+}
+
+/// True when `ancestor` is `id` itself or one of its ancestors.
+pub(super) fn is_descendant_of(
+    graph: &vox_core::scene::SceneGraph,
+    id: i32,
+    ancestor: i32,
+) -> bool {
+    let mut cur = id;
+    for _ in 0..4096 {
+        if cur == ancestor {
+            return true;
+        }
+        match parent_of(graph, cur) {
+            Some(p) if p != cur => cur = p,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// World-space origin of a transform: compose frame-0 rotations
+/// and translations from the root down to `tid`.
+pub(super) fn world_origin_of(graph: &vox_core::scene::SceneGraph, tid: i32) -> [f32; 3] {
+    let mut chain = vec![tid];
+    let mut cur = tid;
+    for _ in 0..4096 {
+        match parent_of(graph, cur) {
+            Some(p) if p != cur => {
+                chain.push(p);
+                cur = p;
+            }
+            _ => break,
+        }
+    }
+    chain.reverse();
+    let mut rot = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    let mut trans = [0i32; 3];
+    for id in chain {
+        if let Some(vox_core::scene::Node::Transform { frames, .. }) = graph.node(id) {
+            if let Some(f) = frames.first() {
+                trans = [
+                    trans[0]
+                        + rot[0][0] * f.translation[0]
+                        + rot[0][1] * f.translation[1]
+                        + rot[0][2] * f.translation[2],
+                    trans[1]
+                        + rot[1][0] * f.translation[0]
+                        + rot[1][1] * f.translation[1]
+                        + rot[1][2] * f.translation[2],
+                    trans[2]
+                        + rot[2][0] * f.translation[0]
+                        + rot[2][1] * f.translation[1]
+                        + rot[2][2] * f.translation[2],
+                ];
+                rot = vox_core::world::matmul(&f.rotation, &rot);
+            }
+        }
+    }
+    [trans[0] as f32, trans[1] as f32, trans[2] as f32]
 }
