@@ -78,6 +78,10 @@ enum Cmd {
         /// Thin-lens depth-of-field disc radius in world units (0 = off).
         #[arg(long, default_value_t = 0.0)]
         dof: f32,
+        #[arg(long, default_value_t = 0.0)]
+        fog: f32,
+        #[arg(long, default_value_t = 0.0)]
+        bloom: f32,
     },
     /// Render a deterministic preview of the first model to PNG.
     RenderPreview {
@@ -533,6 +537,8 @@ fn main() -> Result<()> {
             spp,
             ibl,
             dof,
+            fog,
+            bloom,
         } => {
             let (ice, _) = load(&input)?;
             let model = ice
@@ -558,6 +564,8 @@ fn main() -> Result<()> {
                 spp,
                 ibl: ibl_map,
                 dof_radius: dof,
+                fog_density: fog,
+                bloom_threshold: bloom,
                 ..Default::default()
             };
             let frame = vox_render::render_path(

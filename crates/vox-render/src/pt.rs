@@ -53,6 +53,12 @@ pub struct PtOpts {
     pub sun_dir: [f32; 3],
     pub sun_color: [f32; 3],
     pub sun_enabled: bool,
+    /// Exponential fog density (0 = off) and fog color.
+    pub fog_density: f32,
+    pub fog_color: [f32; 3],
+    /// Bloom luminance threshold in linear HDR (0 = off).
+    pub bloom_threshold: f32,
+    pub bloom_strength: f32,
     /// Focal distance along the view ray; None = distance to target.
     pub focus_distance: Option<f32>,
 }
@@ -70,6 +76,10 @@ impl Default for PtOpts {
             sun_dir: [-0.45, -0.35, 0.82],
             sun_color: [1.2, 1.05, 0.85],
             sun_enabled: true,
+            fog_density: 0.0,
+            fog_color: [0.75, 0.78, 0.80],
+            bloom_threshold: 0.0,
+            bloom_strength: 0.7,
             focus_distance: None,
         }
     }
@@ -163,14 +173,34 @@ fn mat_float(m: &Material, key: &str, default: f32) -> f32 {
 }
 
 fn sky(dir: [f32; 3], opts: &PtOpts) -> [f32; 3] {
-    if let Some(ibl) = &opts.ibl {
-        return ibl.sample(dir);
+    let base = if let Some(ibl) = &opts.ibl {
+        ibl.sample(dir)
+    } else {
+        let t = (dir[2] * 0.5 + 0.5).clamp(0.0, 1.0);
+        [
+            opts.sky_bottom[0] + (opts.sky_top[0] - opts.sky_bottom[0]) * t,
+            opts.sky_bottom[1] + (opts.sky_top[1] - opts.sky_bottom[1]) * t,
+            opts.sky_bottom[2] + (opts.sky_top[2] - opts.sky_bottom[2]) * t,
+        ]
+    };
+    if opts.sun_enabled {
+        let d = dot(dir, norm(opts.sun_dir));
+        if d > 0.9993 {
+            return add(base, scale(opts.sun_color, 6.0));
+        }
     }
-    let t = (dir[2] * 0.5 + 0.5).clamp(0.0, 1.0);
+    base
+}
+
+fn apply_fog(col: [f32; 3], dist: f32, opts: &PtOpts) -> [f32; 3] {
+    if opts.fog_density <= 0.0 {
+        return col;
+    }
+    let f = 1.0 - (-opts.fog_density * dist.max(0.0)).exp();
     [
-        opts.sky_bottom[0] + (opts.sky_top[0] - opts.sky_bottom[0]) * t,
-        opts.sky_bottom[1] + (opts.sky_top[1] - opts.sky_bottom[1]) * t,
-        opts.sky_bottom[2] + (opts.sky_top[2] - opts.sky_bottom[2]) * t,
+        col[0] + (opts.fog_color[0] - col[0]) * f,
+        col[1] + (opts.fog_color[1] - col[1]) * f,
+        col[2] + (opts.fog_color[2] - col[2]) * f,
     ]
 }
 
@@ -191,6 +221,7 @@ fn trace_path(
     let mut first_hit = true;
     let mut medium: Option<Medium> = None;
     let mut dist_in_glass = 0.0f32;
+    let mut total_dist = 0.0f32;
     for _ in 0..opts.bounces {
         let hit_opt = match &medium {
             Some((_, _, _, cell)) => pick_voxel_excluding(model, origin, dir, *cell),
@@ -205,8 +236,13 @@ fn trace_path(
                 ];
                 throughput = mul3(throughput, att);
             }
-            return add(radiance, mul3(throughput, sky(dir, opts)));
+            return apply_fog(
+                add(radiance, mul3(throughput, sky(dir, opts))),
+                total_dist,
+                opts,
+            );
         };
+        total_dist += hit.t.max(0.0);
         let point = add(origin, scale(dir, hit.t.max(0.0)));
         // Exiting a glass medium at this boundary: refract out (or TIR).
         if let Some((_, gior, gtint, _)) = medium {
@@ -246,7 +282,7 @@ fn trace_path(
                 let m = mat.unwrap();
                 let intensity = mat_float(m, "_emit", 1.0) * mat_float(m, "_flux", 1.0);
                 radiance = add(radiance, mul3(throughput, mul3(albedo, [intensity; 3])));
-                return radiance;
+                return apply_fog(radiance, total_dist, opts);
             }
             "_glass" | "_media" => {
                 let m = mat.unwrap();
@@ -315,7 +351,7 @@ fn trace_path(
             break;
         }
     }
-    radiance
+    apply_fog(radiance, total_dist, opts)
 }
 
 /// Render with the CPU path tracer. Materials are indexed by palette
@@ -344,7 +380,7 @@ pub fn render_path(
         let d = sub(cam.target, cam.eye);
         dot(d, d).sqrt()
     });
-    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    let mut lin = vec![[0.0f32; 3]; (width * height) as usize];
     for py in 0..height {
         let ndc_y = 1.0 - 2.0 * (py as f32 + 0.5) / height.max(1) as f32;
         for px in 0..width {
@@ -385,16 +421,60 @@ pub fn render_path(
                 acc = add(acc, col);
             }
             let inv = 1.0 / spp as f32;
-            let to_u8 = |v: f32| {
-                let g = (v.max(0.0) * inv).powf(1.0 / 2.2);
-                (g * 255.0).round().clamp(0.0, 255.0) as u8
-            };
-            let o = ((py * width + px) * 4) as usize;
-            rgba[o] = to_u8(acc[0]);
-            rgba[o + 1] = to_u8(acc[1]);
-            rgba[o + 2] = to_u8(acc[2]);
-            rgba[o + 3] = 255;
+            lin[(py * width + px) as usize] = [acc[0] * inv, acc[1] * inv, acc[2] * inv];
         }
+    }
+    // Optional bloom: luminance threshold + separable box blur (radius 3).
+    if opts.bloom_threshold > 0.0 {
+        let (w, h) = (width as usize, height as usize);
+        let mut bright = vec![[0.0f32; 3]; w * h];
+        for i in 0..w * h {
+            let c = lin[i];
+            let lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            let k = ((lum - opts.bloom_threshold) / lum.max(1e-6)).clamp(0.0, 1.0);
+            bright[i] = [c[0] * k, c[1] * k, c[2] * k];
+        }
+        let blur = |src: &[[f32; 3]], horizontal: bool| -> Vec<[f32; 3]> {
+            let mut dst = vec![[0.0f32; 3]; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    let mut acc = [0.0f32; 3];
+                    for d in -3i32..=3 {
+                        let (sx, sy) = if horizontal {
+                            (((x as i32 + d).clamp(0, w as i32 - 1)) as usize, y)
+                        } else {
+                            (x, ((y as i32 + d).clamp(0, h as i32 - 1)) as usize)
+                        };
+                        let c = src[sy * w + sx];
+                        acc[0] += c[0];
+                        acc[1] += c[1];
+                        acc[2] += c[2];
+                    }
+                    dst[y * w + x] = [acc[0] / 7.0, acc[1] / 7.0, acc[2] / 7.0];
+                }
+            }
+            dst
+        };
+        let blurred = blur(&blur(&bright, true), false);
+        for i in 0..w * h {
+            lin[i] = [
+                lin[i][0] + blurred[i][0] * opts.bloom_strength,
+                lin[i][1] + blurred[i][1] * opts.bloom_strength,
+                lin[i][2] + blurred[i][2] * opts.bloom_strength,
+            ];
+        }
+    }
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    for (i, c) in lin.iter().enumerate() {
+        let to_u8 = |v: f32| {
+            (v.max(0.0).powf(1.0 / 2.2) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        rgba[i * 4] = to_u8(c[0]);
+        rgba[i * 4 + 1] = to_u8(c[1]);
+        rgba[i * 4 + 2] = to_u8(c[2]);
+        rgba[i * 4 + 3] = 255;
     }
     Frame {
         width,

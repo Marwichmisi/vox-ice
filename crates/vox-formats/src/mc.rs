@@ -56,13 +56,21 @@ fn map_point(p: [f32; 3], y_up: bool) -> [f32; 3] {
     }
 }
 
-/// Export one model as ASCII PLY marching cubes. `opts.y_up` follows the
-/// same convention as the OBJ exporter; the reference `io_mc` default is
-/// Z-up (`XYZ`), so CLI callers pass `y_up: false` for MC.
-pub fn export_mc_ply(model: &Model, palette: &Palette, opts: &MeshOptions) -> String {
+/// Marching-cubes triangle mesh in voxel space (positions unscaled,
+/// z-up; `opts` axis/scale applied only by the PLY formatter).
+pub struct McMesh {
+    pub verts: Vec<([f32; 3], [u8; 3])>,
+    pub faces: Vec<[usize; 3]>,
+}
+
+pub fn marching_cubes(model: &Model, palette: &Palette, opts: &MeshOptions) -> McMesh {
     let voxels: Vec<_> = model.voxels().collect();
+    let mut mesh = McMesh {
+        verts: Vec::new(),
+        faces: Vec::new(),
+    };
     if voxels.is_empty() {
-        return "ply\nformat ascii 1.0\ncomment : Vox Ice exporter (Marching Cubes)\nelement vertex 0\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nelement face 0\nproperty list uchar int vertex_index\nend_header\n".to_string();
+        return mesh;
     }
     let mut lo = [u32::MAX; 3];
     let mut hi = [0u32; 3];
@@ -88,8 +96,6 @@ pub fn export_mc_ply(model: &Model, palette: &Palette, opts: &MeshOptions) -> St
     }
     let at = |x: usize, y: usize, z: usize| dense[x + dx * (y + dy * z)];
 
-    let mut vert_lines: Vec<String> = Vec::new();
-    let mut face_lines: Vec<String> = Vec::new();
     for cz in 0..dz - 1 {
         for cy in 0..dy - 1 {
             for cx in 0..dx - 1 {
@@ -110,13 +116,10 @@ pub fn export_mc_ply(model: &Model, palette: &Palette, opts: &MeshOptions) -> St
                 while cursor < 32 && row[cursor] != 0 {
                     let count = row[cursor] as usize;
                     let edges = &row[cursor + 1..cursor + 1 + count];
-                    // Fan-triangulate the polygon around its first vertex.
-                    let vert_id = |e: u8, vert_lines: &mut Vec<String>| -> usize {
+                    let emit = |e: u8, mesh: &mut McMesh| -> usize {
                         let (a, b) = EDGES[e as usize];
                         let pa = CORNERS[a];
                         let pb = CORNERS[b];
-                        // Dense-space midpoint, then back to voxel space
-                        // (undo padding: -1 layer, + bbox origin).
                         let mid = [
                             cx as f32 + (pa[0] + pb[0]) as f32 / 2.0,
                             cy as f32 + (pa[1] + pb[1]) as f32 / 2.0,
@@ -127,36 +130,23 @@ pub fn export_mc_ply(model: &Model, palette: &Palette, opts: &MeshOptions) -> St
                             mid[1] - 1.0 + lo[1] as f32,
                             mid[2] - 1.0 + lo[2] as f32,
                         ];
-                        let p = map_point(world, opts.y_up);
                         // Reference colour rule: wrapping sum of corner indices.
                         let sum = corner_byte[a].wrapping_add(corner_byte[b]);
                         let col = palette.get(sum);
-                        vert_lines.push(format!(
-                            "{} {} {} {} {} {}",
-                            p[0] * opts.scale,
-                            p[1] * opts.scale,
-                            p[2] * opts.scale,
-                            col.r,
-                            col.g,
-                            col.b
-                        ));
-                        vert_lines.len() - 1
+                        mesh.verts.push((world, [col.r, col.g, col.b]));
+                        mesh.verts.len() - 1
                     };
                     if count >= 3 {
-                        // Triangle soup (reference form): every triangle
-                        // emits three fresh vertices, faces are the
-                        // sequential triples (3k, 3k+1, 3k+2).
+                        // Triangle soup (reference form): fresh verts per tri.
                         let mut prev_edge = edges[1];
                         for &e in &edges[2..] {
-                            let a = vert_id(edges[0], &mut vert_lines);
-                            let b = vert_id(prev_edge, &mut vert_lines);
-                            let c = vert_id(e, &mut vert_lines);
-                            let base = vert_lines.len() - 3;
-                            debug_assert_eq!((a, b, c), (base, base + 1, base + 2));
+                            let a = emit(edges[0], &mut mesh);
+                            let b = emit(prev_edge, &mut mesh);
+                            let c = emit(e, &mut mesh);
                             if opts.cw {
-                                face_lines.push(format!("3 {} {} {}", base + 2, base + 1, base));
+                                mesh.faces.push([c, b, a]);
                             } else {
-                                face_lines.push(format!("3 {base} {} {}", base + 1, base + 2));
+                                mesh.faces.push([a, b, c]);
                             }
                             prev_edge = e;
                         }
@@ -166,20 +156,34 @@ pub fn export_mc_ply(model: &Model, palette: &Palette, opts: &MeshOptions) -> St
             }
         }
     }
+    mesh
+}
 
+/// Export one model as ASCII PLY marching cubes. `opts.y_up` follows the
+/// same convention as the OBJ exporter; the reference `io_mc` default is
+/// Z-up (`XYZ`), so CLI callers pass `y_up: false` for MC.
+pub fn export_mc_ply(model: &Model, palette: &Palette, opts: &MeshOptions) -> String {
+    let mesh = marching_cubes(model, palette, opts);
     let mut ply =
         String::from("ply\nformat ascii 1.0\ncomment : Vox Ice exporter (Marching Cubes)\n");
-    ply.push_str(&format!("element vertex {}\n", vert_lines.len()));
+    ply.push_str(&format!("element vertex {}\n", mesh.verts.len()));
     ply.push_str("property float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\n");
-    ply.push_str(&format!("element face {}\n", face_lines.len()));
+    ply.push_str(&format!("element face {}\n", mesh.faces.len()));
     ply.push_str("property list uchar int vertex_index\nend_header\n");
-    for line in &vert_lines {
-        ply.push_str(line);
-        ply.push('\n');
+    for (p, col) in &mesh.verts {
+        let mp = map_point(*p, opts.y_up);
+        ply.push_str(&format!(
+            "{} {} {} {} {} {}\n",
+            mp[0] * opts.scale,
+            mp[1] * opts.scale,
+            mp[2] * opts.scale,
+            col[0],
+            col[1],
+            col[2]
+        ));
     }
-    for line in &face_lines {
-        ply.push_str(line);
-        ply.push('\n');
+    for f in &mesh.faces {
+        ply.push_str(&format!("3 {} {} {}\n", f[0], f[1], f[2]));
     }
     ply
 }

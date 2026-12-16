@@ -3476,6 +3476,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "image",
  "vox-core",
  "vox-formats",
  "vox-ice",

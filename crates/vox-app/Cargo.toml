@@ -14,6 +14,7 @@ vox-ui = { path = "../vox-ui" }
 # GUI stack verified via Context7 (ADR-0001): eframe 0.37 + egui.
 eframe = "0.37"
 egui = "0.37"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 # Linux .deb packaging (cargo-deb). The binary name exposed to users is
 # `vox-ice`; the Cargo binary target is `vox-app`, hence the rename asset.

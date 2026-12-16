@@ -26,6 +26,9 @@ pub struct RenderOpts {
     pub ambient: f32,
     /// Ground plane color at z=0 with 1-unit grid lines (None = sky only).
     pub ground_color: Option<[u8; 4]>,
+    /// Lego mode: shrink each voxel cube by this fraction (0..0.45)
+    /// for hit testing (0 = solid cubes).
+    pub cell_inset: f32,
 }
 
 impl Default for RenderOpts {
@@ -35,6 +38,7 @@ impl Default for RenderOpts {
             light_dir: [-0.45, -0.35, 0.82],
             ambient: 0.3,
             ground_color: Some([96, 90, 80, 255]),
+            cell_inset: 0.0,
         }
     }
 }
@@ -141,7 +145,7 @@ pub fn render_model(
                 ]);
                 (cam.eye, d)
             };
-            let pixel = match trace(model, origin, dir, None) {
+            let pixel = match trace(model, origin, dir, None, opts.cell_inset) {
                 Some(hit) => {
                     let c = palette.get(hit.index);
                     let normal = hit.normal;
@@ -193,7 +197,7 @@ pub struct Hit {
 
 /// Amanatides–Woo grid traversal returning a [`Hit`] (editor picking).
 pub fn pick_voxel(model: &Model, origin: [f32; 3], dir: [f32; 3]) -> Option<Hit> {
-    trace(model, origin, dir, None)
+    trace(model, origin, dir, None, 0.0)
 }
 
 /// Like [`pick_voxel`] but ignores one cell — used by the path tracer
@@ -204,10 +208,16 @@ pub fn pick_voxel_excluding(
     dir: [f32; 3],
     exclude: [i32; 3],
 ) -> Option<Hit> {
-    trace(model, origin, dir, Some(exclude))
+    trace(model, origin, dir, Some(exclude), 0.0)
 }
 
-fn trace(model: &Model, origin: [f32; 3], dir: [f32; 3], exclude: Option<[i32; 3]>) -> Option<Hit> {
+fn trace(
+    model: &Model,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    exclude: Option<[i32; 3]>,
+    inset: f32,
+) -> Option<Hit> {
     let size = model.size();
     let mut cell = [
         origin[0].floor() as i32,
@@ -246,7 +256,43 @@ fn trace(model: &Model, origin: [f32; 3], dir: [f32; 3], exclude: Option<[i32; 3
     for _ in 0..(size[0] + size[1] + size[2]) as usize * 3 + 8 {
         if inside(cell) && exclude != Some(cell) {
             if let Ok(idx) = model.get(cell[0] as u32, cell[1] as u32, cell[2] as u32) {
-                if idx != 0 {
+                if idx != 0 && inset > 0.0 {
+                    // Lego mode: ray must clip the shrunk cube (slab test).
+                    let mut t_enter = f32::NEG_INFINITY;
+                    let mut t_exit = f32::INFINITY;
+                    let mut hit_axis = 0usize;
+                    let mut ok = true;
+                    for a in 0..3 {
+                        let lo = cell[a] as f32 + inset;
+                        let hi = cell[a] as f32 + 1.0 - inset;
+                        if dir[a].abs() < f32::EPSILON {
+                            if origin[a] < lo || origin[a] > hi {
+                                ok = false;
+                                break;
+                            }
+                        } else {
+                            let t1 = (lo - origin[a]) / dir[a];
+                            let t2 = (hi - origin[a]) / dir[a];
+                            let (tn, tf) = if t1 < t2 { (t1, t2) } else { (t2, t1) };
+                            if tn > t_enter {
+                                t_enter = tn;
+                                hit_axis = a;
+                            }
+                            t_exit = t_exit.min(tf);
+                        }
+                    }
+                    if ok && t_exit >= t_enter.max(cur_t) && t_exit >= 0.0 {
+                        let mut n = [0.0f32; 3];
+                        n[hit_axis] = if dir[hit_axis] > 0.0 { -1.0 } else { 1.0 };
+                        return Some(Hit {
+                            index: idx,
+                            cell,
+                            normal: n,
+                            t: t_enter.max(cur_t),
+                        });
+                    }
+                    // Missed the shrunk cube: fall through to stepping.
+                } else if idx != 0 {
                     let mut n = [0.0f32; 3];
                     n[last_axis] = if dir[last_axis] > 0.0 { -1.0 } else { 1.0 };
                     // The very first cell has no meaningful entry axis; still

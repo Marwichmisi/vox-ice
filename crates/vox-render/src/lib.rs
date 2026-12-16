@@ -11,7 +11,9 @@
 //! mutate documents; it renders an immutable snapshot.
 
 pub mod pt;
+pub mod raster;
 pub mod raycast;
+pub mod sdf;
 
 pub use pt::{render_path, IblMap, PtOpts};
 pub use raycast::{

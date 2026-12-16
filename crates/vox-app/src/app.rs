@@ -40,6 +40,15 @@ struct Pick {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RenderShape {
+    Cube,
+    Lego,
+    MarchingCubes,
+    Sphere,
+    Cylinder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Model,
     Render,
@@ -73,6 +82,7 @@ pub struct VoxIceApp {
     mirror_x: bool,
     mirror_y: bool,
     mirror_z: bool,
+    paint_opts: crate::viewport::PaintOpts,
     selected_layer: i32,
     layer_name_buf: String,
     console_visible: bool,
@@ -90,6 +100,9 @@ pub struct VoxIceApp {
     notes_buf: Vec<String>,
     render_tex: Option<egui::TextureHandle>,
     render_size: u32,
+    render_shape: RenderShape,
+    last_saved_revision: u64,
+    last_autosave: Option<std::time::Instant>,
 }
 
 impl Default for VoxIceApp {
@@ -138,6 +151,7 @@ impl Default for VoxIceApp {
             mirror_x: false,
             mirror_y: false,
             mirror_z: false,
+            paint_opts: crate::viewport::PaintOpts::default(),
             selected_layer: 0,
             layer_name_buf: String::new(),
             console_visible: false,
@@ -155,10 +169,17 @@ impl Default for VoxIceApp {
             notes_buf: vec![String::new(); 32],
             render_tex: None,
             render_size: 512,
+            render_shape: RenderShape::Cube,
+            last_saved_revision: 0,
+            last_autosave: None,
         };
         // Convenience for screenshots/packaging demos: VOX_ICE_OPEN=/path/to/file.vox
         if let Ok(p) = std::env::var("VOX_ICE_OPEN") {
             app.load_from(std::path::Path::new(&p));
+        } else if std::path::Path::new("autosave.vox").exists() {
+            // Crash recovery (P-05): offer the autosave from a previous session.
+            app.load_from(std::path::Path::new("autosave.vox"));
+            app.status = "recovered autosave.vox — Save to keep, delete the file to dismiss".into();
         }
         app
     }
@@ -189,6 +210,7 @@ impl VoxIceApp {
         };
         match result {
             Ok(doc) => {
+                self.last_saved_revision = doc.revision;
                 self.doc = doc;
                 self.journal = Journal::default();
                 self.current_path = Some(path.to_path_buf());
@@ -204,31 +226,36 @@ impl VoxIceApp {
         }
     }
 
-    fn save_to_path(&mut self, path: &std::path::Path) {
+    fn doc_bytes_for(&self, path: &std::path::Path) -> Option<Vec<u8>> {
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_lowercase();
-        let bytes = match ext.as_str() {
-            "vox" => vox_formats::write_vox(&self.doc),
+        match ext.as_str() {
+            "vox" => Some(vox_formats::write_vox(&self.doc)),
             "ice" => {
                 let ice = vox_ice::IceDocument {
                     document: self.doc.clone(),
                     extra_sections: vec![],
                     warnings: vec![],
                 };
-                vox_ice::write_ice(&ice)
+                Some(vox_ice::write_ice(&ice))
             }
-            _ => {
-                self.status = "save failed: extension must be .vox or .ice".into();
-                return;
-            }
+            _ => None,
+        }
+    }
+
+    fn save_to_path(&mut self, path: &std::path::Path) {
+        let Some(bytes) = self.doc_bytes_for(path) else {
+            self.status = "save failed: extension must be .vox or .ice".into();
+            return;
         };
         match std::fs::write(path, &bytes) {
             Ok(()) => {
                 self.current_path = Some(path.to_path_buf());
                 self.path_text = path.display().to_string();
+                self.last_saved_revision = self.doc.revision;
                 self.status = format!("saved {} ({} bytes)", path.display(), bytes.len());
             }
             Err(e) => self.status = format!("save failed: {e}"),
@@ -627,6 +654,76 @@ impl VoxIceApp {
             .unwrap_or([1, 1, 1])
     }
 
+    fn render_current_frame(&self, model: &Model, size: u32) -> vox_render::Frame {
+        let cam = vox_render::raycast::frame_camera(model, 45.0, 35.0, 50.0);
+        match self.render_shape {
+            RenderShape::Cube => vox_render::render_model(
+                model,
+                &self.doc.palette,
+                &cam,
+                size,
+                size,
+                &vox_render::raycast::RenderOpts::default(),
+            ),
+            RenderShape::Lego => {
+                let opts = vox_render::raycast::RenderOpts {
+                    cell_inset: 0.12,
+                    ..Default::default()
+                };
+                vox_render::render_model(model, &self.doc.palette, &cam, size, size, &opts)
+            }
+            RenderShape::MarchingCubes => {
+                let mopts = vox_formats::mesh::MeshOptions {
+                    y_up: false,
+                    ..Default::default()
+                };
+                let mesh = vox_formats::mc::marching_cubes(model, &self.doc.palette, &mopts);
+                vox_render::raster::render_mesh(
+                    &mesh.verts,
+                    &mesh.faces,
+                    &cam,
+                    size,
+                    size,
+                    [-0.45, -0.35, 0.82],
+                    0.3,
+                )
+            }
+            RenderShape::Sphere => vox_render::sdf::render_sdf(
+                model,
+                &self.doc.palette,
+                &cam,
+                size,
+                size,
+                &vox_render::raycast::RenderOpts::default(),
+                vox_render::sdf::SdfShape::Sphere,
+            ),
+            RenderShape::Cylinder => vox_render::sdf::render_sdf(
+                model,
+                &self.doc.palette,
+                &cam,
+                size,
+                size,
+                &vox_render::raycast::RenderOpts::default(),
+                vox_render::sdf::SdfShape::Cylinder,
+            ),
+        }
+    }
+
+    fn save_frame_png(&mut self, frame: &vox_render::Frame, path: &std::path::Path, label: &str) {
+        let Some(img) = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())
+        else {
+            self.status = "snap: frame size mismatch".into();
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match img.save(path) {
+            Ok(()) => self.status = format!("{label}: wrote {}", path.display()),
+            Err(e) => self.status = format!("{label} failed: {e}"),
+        }
+    }
+
     fn pick_at(&self, rect: egui::Rect, pointer: egui::Pos2) -> Option<Pick> {
         if self.doc.models.is_empty() {
             return None;
@@ -889,6 +986,26 @@ impl eframe::App for VoxIceApp {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(120));
         }
+        // Autosave every 60 s when dirty (P-05 crash recovery).
+        if self.doc.revision != self.last_saved_revision {
+            let now = std::time::Instant::now();
+            let due = self
+                .last_autosave
+                .map(|t| now.duration_since(t).as_secs() >= 60)
+                .unwrap_or(true);
+            if due {
+                let target = self
+                    .current_path
+                    .as_ref()
+                    .and_then(|p| p.parent().map(|d| d.join("autosave.vox")))
+                    .unwrap_or_else(|| PathBuf::from("autosave.vox"));
+                if let Some(bytes) = self.doc_bytes_for(&target) {
+                    if std::fs::write(&target, bytes).is_ok() {
+                        self.last_autosave = Some(now);
+                    }
+                }
+            }
+        }
 
         if ui.ctx().input(|i| i.key_pressed(egui::Key::F1)) {
             self.console_visible = !self.console_visible;
@@ -996,6 +1113,18 @@ impl eframe::App for VoxIceApp {
             } else if kn {
                 self.brush_mode = BrushMode::Select;
             }
+            let (k5, ctrl5) = ui
+                .ctx()
+                .input(|i| (i.key_pressed(egui::Key::Num5), i.modifiers.ctrl));
+            if k5 && ctrl5 {
+                self.camera.azimuth_deg = -90.0;
+                self.camera.elevation_deg = 0.0;
+                self.status = "cam face (front)".into();
+            } else if k5 {
+                self.camera.target_offset = [0.0; 3];
+                self.camera.zoom = 1.0;
+                self.status = "cam focus".into();
+            }
             if k7 {
                 self.cam_slots[self.cam_slot] = Some(self.camera);
                 self.status = format!("camera saved to slot {}", self.cam_slot);
@@ -1037,7 +1166,48 @@ impl eframe::App for VoxIceApp {
                     self.save_to_path(&p);
                 }
                 if ui.button("New").clicked() {
+                    let _ = std::fs::remove_file("autosave.vox");
                     *self = Self::default();
+                    self.status = "new document".into();
+                }
+                if ui.button("Duplicate").clicked() {
+                    let src = self
+                        .current_path
+                        .clone()
+                        .unwrap_or_else(|| PathBuf::from(&self.path_text));
+                    let stem = src
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "project".into());
+                    let ext = src
+                        .extension()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "vox".into());
+                    let copy = src.with_file_name(format!("{stem}-copy.{ext}"));
+                    match self.doc_bytes_for(&copy) {
+                        Some(bytes) => match std::fs::write(&copy, &bytes) {
+                            Ok(()) => self.status = format!("duplicated -> {}", copy.display()),
+                            Err(e) => self.status = format!("duplicate failed: {e}"),
+                        },
+                        None => self.status = "duplicate: set a .vox/.ice path first".into(),
+                    }
+                }
+                if ui.button("Delete File").clicked() {
+                    match &self.current_path {
+                        Some(p) => {
+                            let trash = std::path::PathBuf::from(".trash");
+                            let _ = std::fs::create_dir_all(&trash);
+                            let dest = trash.join(p.file_name().unwrap_or_default());
+                            match std::fs::rename(p, &dest) {
+                                Ok(()) => {
+                                    self.status = format!("moved {} to trash", p.display());
+                                    self.current_path = None;
+                                }
+                                Err(e) => self.status = format!("delete failed: {e}"),
+                            }
+                        }
+                        None => self.status = "delete: no file open".into(),
+                    }
                 }
                 ui.separator();
                 if ui.button("Undo").clicked() && self.journal.undo(&mut self.doc) {
@@ -1119,6 +1289,37 @@ impl eframe::App for VoxIceApp {
             .default_size(250.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::CollapsingHeader::new("Projects (current folder)")
+                        .id_salt("projects")
+                        .show(ui, |ui| {
+                            let mut names: Vec<PathBuf> = std::fs::read_dir(".")
+                                .map(|rd| {
+                                    rd.flatten()
+                                        .map(|e| e.path())
+                                        .filter(|p| {
+                                            matches!(
+                                                p.extension().and_then(|e| e.to_str()),
+                                                Some("vox" | "ice")
+                                            )
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            names.sort();
+                            let any_files = !names.is_empty();
+                            for p in names {
+                                let label = p
+                                    .file_name()
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                if ui.button(label).clicked() {
+                                    self.load_from(&p);
+                                }
+                            }
+                            if !any_files {
+                                ui.label("no .vox/.ice files here");
+                            }
+                        });
                     ui.heading("Brush");
                     ui.radio_value(&mut self.tool, Tool::Attach, "Attach [T]");
                     ui.radio_value(&mut self.tool, Tool::Erase, "Erase [R]");
@@ -1128,6 +1329,14 @@ impl eframe::App for VoxIceApp {
                         ui.checkbox(&mut self.mirror_x, "Mirror X");
                         ui.checkbox(&mut self.mirror_y, "Mirror Y");
                         ui.checkbox(&mut self.mirror_z, "Mirror Z");
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut self.paint_opts.edges, "Edges");
+                        ui.checkbox(&mut self.paint_opts.grid, "Grid");
+                        ui.checkbox(&mut self.paint_opts.frame, "Frame");
+                        ui.checkbox(&mut self.paint_opts.wireframe, "Wireframe");
+                        ui.checkbox(&mut self.paint_opts.constant_shading, "Constant");
+                        ui.checkbox(&mut self.paint_opts.axes, "Axes");
                     });
                     ui.label("Brush mode:");
                     ui.horizontal_wrapped(|ui| {
@@ -1812,6 +2021,28 @@ impl eframe::App for VoxIceApp {
                     );
                     ui.add(egui::Slider::new(&mut self.camera.zoom, 0.15..=8.0).text("Zoom"));
                     ui.horizontal_wrapped(|ui| {
+                        if ui.button("Iso").clicked() {
+                            self.camera.azimuth_deg = 45.0;
+                            self.camera.elevation_deg = 35.264;
+                        }
+                        if ui.button("Front").clicked() {
+                            self.camera.azimuth_deg = -90.0;
+                            self.camera.elevation_deg = 0.0;
+                        }
+                        if ui.button("Top").clicked() {
+                            self.camera.azimuth_deg = 45.0;
+                            self.camera.elevation_deg = 85.0;
+                        }
+                        if ui.button("Right").clicked() {
+                            self.camera.azimuth_deg = 0.0;
+                            self.camera.elevation_deg = 0.0;
+                        }
+                        if ui.button("Focus [5]").clicked() {
+                            self.camera.target_offset = [0.0; 3];
+                            self.camera.zoom = 1.0;
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
                         for slot in 0..10 {
                             ui.selectable_value(&mut self.cam_slot, slot, slot.to_string());
                         }
@@ -1846,6 +2077,7 @@ impl eframe::App for VoxIceApp {
                             &self.doc,
                             &self.camera,
                             (anim_count > 0).then_some(self.anim_frame as i32),
+                            &self.paint_opts,
                         );
                     }
                     // Orbit with right mouse.
@@ -1911,17 +2143,70 @@ impl eframe::App for VoxIceApp {
                     }
                 }
                 Mode::Render => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Shape:");
+                        ui.selectable_value(&mut self.render_shape, RenderShape::Cube, "Cube");
+                        ui.selectable_value(&mut self.render_shape, RenderShape::Lego, "Lego");
+                        ui.selectable_value(&mut self.render_shape, RenderShape::MarchingCubes, "Marching Cubes");
+                        ui.selectable_value(&mut self.render_shape, RenderShape::Sphere, "Sphere");
+                        ui.selectable_value(&mut self.render_shape, RenderShape::Cylinder, "Cylinder");
+                        ui.add(egui::Slider::new(&mut self.render_size, 64..=1024).text("Size"));
+                        if ui.button("Re-render").clicked() {
+                            self.render_tex = None;
+                        }
+                        if ui.button("Snap PNG").clicked() {
+                            if let Some(m) = self.doc.models.first().cloned() {
+                                let f = self.render_current_frame(&m, self.render_size);
+                                self.save_frame_png(&f, std::path::Path::new("export/snap.png"), "snap");
+                            }
+                        }
+                        if ui.button("Turntable 12").clicked() {
+                            if let Some(m) = self.doc.models.first().cloned() {
+                                let mut last = String::new();
+                                for i in 0..12u32 {
+                                    let cam = vox_render::raycast::frame_camera(&m, i as f32 * 30.0, 20.0, 50.0);
+                                    let f = vox_render::render_model(
+                                        &m,
+                                        &self.doc.palette,
+                                        &cam,
+                                        256,
+                                        256,
+                                        &vox_render::raycast::RenderOpts::default(),
+                                    );
+                                    let p = std::path::PathBuf::from(format!("export/turntable_{i:02}.png"));
+                                    if let Some(img) = image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone()) {
+                                        let _ = std::fs::create_dir_all("export");
+                                        let _ = img.save(&p);
+                                        last = p.display().to_string();
+                                    }
+                                }
+                                self.status = format!("turntable: wrote 12 frames, last {last}");
+                            }
+                        }
+                        if ui.button("Render Anim").clicked() {
+                            let anims = vox_core::scene::parse_scene(&self.doc.raw_chunks)
+                                .map(|g| vox_core::world::animation_models(&g))
+                                .unwrap_or_default();
+                            if anims.is_empty() {
+                                self.status = "anim render: no animation frames".into();
+                            } else {
+                                for (fr, mid) in &anims {
+                                    if let Some(m) = self.doc.models.get(*mid as usize) {
+                                        let f = self.render_current_frame(m, 256);
+                                        let p = std::path::PathBuf::from(format!("export/anim_{fr:02}.png"));
+                                        if let Some(img) = image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone()) {
+                                            let _ = std::fs::create_dir_all("export");
+                                            let _ = img.save(&p);
+                                        }
+                                    }
+                                }
+                                self.status = format!("anim render: wrote {} frame(s)", anims.len());
+                            }
+                        }
+                    });
                     if self.render_tex.is_none() {
                         if let Some(model) = self.doc.models.first() {
-                            let cam = vox_render::raycast::frame_camera(model, 45.0, 35.0, 50.0);
-                            let frame = vox_render::render_model(
-                                model,
-                                &self.doc.palette,
-                                &cam,
-                                self.render_size,
-                                self.render_size,
-                                &vox_render::raycast::RenderOpts::default(),
-                            );
+                            let frame = self.render_current_frame(model, self.render_size);
                             let img = egui::ColorImage::from_rgba_unmultiplied(
                                 [frame.width as usize, frame.height as usize],
                                 &frame.rgba,
@@ -1935,6 +2220,7 @@ impl eframe::App for VoxIceApp {
                     }
                     if let Some(tex) = &self.render_tex {
                         ui.add(egui::Image::new((tex.id(), egui::vec2(512.0, 512.0))));
+                        ui.label("Raycast/PT previews: use vox-cli render-preview / render-pt for path tracing.");
                     } else {
                         ui.label("No model to render.");
                     }
