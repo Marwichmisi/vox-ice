@@ -711,3 +711,33 @@ fn dof_and_bloom_change_the_frame() {
     );
     assert_ne!(sharp.rgba, bloom.rgba, "bloom must change the frame");
 }
+
+#[test]
+fn fresnel_exact_values_and_tir() {
+    // Normal incidence, ior 1.5: ((1-1.5)/(1+1.5))^2 = 0.04.
+    assert!(
+        (fresnel(1.0, 1.5) - 0.04).abs() < 1e-6,
+        "{}",
+        fresnel(1.0, 1.5)
+    );
+    // Grazing incidence tends to 1.
+    assert!(fresnel(0.01, 1.5) > 0.9);
+    assert!(fresnel(0.0, 1.5) > 0.99);
+    // Entry-side (air->glass, eta=2/3) never TIRs; exact Snell value
+    // at cosi=0.5 is (rs+rp)/2 ≈ 0.08919.
+    assert!(
+        (fresnel(0.5, 1.5) - 0.08919).abs() < 1e-4,
+        "{}",
+        fresnel(0.5, 1.5)
+    );
+    // Monotone: reflectance falls as incidence turns normal.
+    let mut prev = f32::INFINITY;
+    for i in 0..=20 {
+        let c = i as f32 / 20.0;
+        let f = fresnel(c, 1.5);
+        assert!(f <= prev + 1e-6, "non-monotone at cosi={c}: {f} > {prev}");
+        prev = f;
+    }
+    // ior=1 (air) never reflects.
+    assert!(fresnel(0.7, 1.0).abs() < 1e-6);
+}

@@ -23,6 +23,21 @@ impl VoxIceApp {
         let Ok(g) = vox_core::scene::parse_scene(&self.doc.raw_chunks) else {
             return;
         };
+        // REA copy capture (report 12 §2.2): the payload is the
+        // SELECTED CHILDREN of the primary selection's group
+        // ancestor — selections outside that group are not captured.
+        // Root-level selections (no group ancestor) keep capturing
+        // the selected leaves (documented divergence D-08: the
+        // reference fails the copy there instead of falling back).
+        if let Some(primary) = self.selected_node {
+            let in_group = |pid: i32| -> Option<i32> {
+                let p = super::world_ops::parent_of(&g, pid)?;
+                matches!(g.node(p), Some(vox_core::scene::Node::Group { .. })).then_some(p)
+            };
+            if let Some(group) = in_group(primary) {
+                targets.retain(|id| in_group(*id) == Some(group));
+            }
+        }
         let mut clips: Vec<ObjClipboard> = Vec::new();
         for id in targets {
             let Some(vox_core::scene::Node::Transform { child_id, .. }) = g.node(id).cloned()

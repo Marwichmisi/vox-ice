@@ -76,7 +76,7 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | C-01 | Projections perspective/free/ortho/iso ; WASDQE + drag (span/zoom/focus/rotate) | 5 | 1,0 | | T-camera |
 | C-02 | Slots caméra 0–9 (save 7/load 8/numpad), focus 5 / face Ctrl+5 | 5 | 1,0 | | T-camera-slots |
 | C-03 | Panneau caméra (centre/dH/dV/zoom/pitch/yaw/roll/FOV 30–90/vitesses) | 2 | 1,0 | | T-camera-panel |
-| C-04 | Ruler, cube de vue, snap scène (6) / fenêtre (Ctrl+6) | 2 | 0,5 | | T-snap |
+| C-04 | Ruler, cube de vue, snap scène (6) / fenêtre (Ctrl+6) | 2 | 1,0 | | T-snap |
 
 ### Renderer
 | ID | Fonctionnalité | Poids | Statut | Test cible |
@@ -84,8 +84,8 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | R-01 | Path-tracer progressif interactif (play/stop, SPP, taille, restart sur changement) | 5 | 1,0 | | T-pt-basic |
 | R-02 | Formes voxel : cube/lego/marching-cubes/clay/sphr/cyli + cell size | 5 | 0,5 | | T-pt-shapes |
 | R-03 | Lumière : soleil disque (pitch/yaw/area/couleur), ciel uniform/atmosphérique/IBL | 5 | 0,5 | | T-pt-light |
-| R-04 | Sampling : bounces diffuse/specular/scatter, clamp, MIS GGX/cloud, pixelisé, AA, ombres/TR, sparse | 5 | 0,5 | | T-pt-sample |
-| R-05 | Display rendu : grid/edge/ground/horizon/background (+transparent), échelle voxel | 2 | 0,5 | | T-pt-display |
+| R-04 | Sampling : bounces diffuse/specular/scatter, clamp, MIS GGX/cloud, pixelisé, AA, ombres/TR, sparse | 5 | 1,0 | | T-pt-sample |
+| R-05 | Display rendu : grid/edge/ground/horizon/background (+transparent), échelle voxel | 2 | 1,0 | | T-pt-display |
 | R-06 | Caméra rendu : FOV 1–360, persp/SG/pano, DoF+lames+focus, film expo/vignette/ACES/gamma, bloom | 5 | 1,0 | | T-pt-camera |
 | R-07 | Image : Photo ≤12000², Turntable (frames/angle/motion blur), Anim (plage), tâche stop | 5 | 0,5 | | T-pt-image |
 | R-08 | Denoise OIDN (auto par frame en 0.99.7.1, fenêtre avant/après, save) | 2 | 0,5 | | T-pt-denoise |
@@ -132,7 +132,6 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | D-03 | FBX/STL/glTF/KV6/mcstructure non livrés en v1 | Non confirmés dans la source (demandes ouvertes) ; ajouts possibles documentés hors score |
 | D-04 | Note palette sentinelle `"NOTE"` non reproduite à l’écriture | Artefact de writer constaté (12/12) ; la lecture la tolère, l’écriture propre ne la génère pas |
 | D-05 | Pipette écran limitée à la fenêtre Vox Ice | egui/wgpu n’expose aucune capture du bureau OS ; la capture de la fenêtre échantillonne le clic suivant (PA-02 reste à 0,5) |
-| D-06 | Snap scène (touche 6) cadre le premier modèle | Le cadrage multi-modèles complet n’est pas reproduit ; le raccourci fenêtre Ctrl+6 est complet (C-04 reste à 0,5) |
 | D-07 | Halo du mode ciel « atmosphere » inventé | Aucun rendu de référence exécutable en clean-room pour valider les paramètres d’atmosphère ; le halo est une approximation documentée en code (R-03 reste à 0,5) |
 | D-08 | Capture de copie monde différente de la référence | REA (rapport 12 §2) : `ocopy` capture les enfants sélectionnés du groupe de la sélection (clonés + prémultiplication contexte) ; Vox Ice capture les objets feuille sélectionnés/multi-sélectionnés. Le collage lui-même est verbatim dans les deux (testé) ; W-01 reste à 0,5 |
 
@@ -328,3 +327,14 @@ revue de phase). Le score n’est jamais annoncé sans le détail par ligne et l
   miroir cwd) et `clear_autosaves` testées en roundtrip fichiers réels
   (`autosave_write_mirror_and_clear_roundtrip`) ; `P-05` promu à 1,0.
   **Score : 234,0/263 ≈ 89,0 %**, 49/63 lignes, 36/46 critiques (inchangé).
+- **2026-12-17 (suite round-4, R-04/C-04/R-05)** : Fresnel exacte non polarisée
+  (TIR entry-side exact, valeurs unitaires testées) remplaçant Schlick — les pdfs
+  d’appariement verre sont les probabilités de choix discret f / 1−f (lobes delta),
+  documentées en code ; `R-04` promu. Snap scène C-04 composite multi-modèles
+  (`composite_scene_model` testé, D-06 retirée) ; `C-04` promu. Échelle voxel R-05
+  honorée par le raycaster cube (espace mis à l’échelle, test silhouette) ; `R-05`
+  promu. Améliorations sans promotion : capture de copie filtrée par groupe (W-01,
+  reste D-08), drops placés au point sol central (W-10, l’event egui ne porte pas
+  de position pointeur), turntable en thread annulable (R-07 — la boucle Render Anim
+  reste synchrone). **Score : 238,5/263 ≈ 90,7 %**, 52/63 lignes, 37/46 critiques.
+  Suite : 216 tests verts, clippy/fmt propres.

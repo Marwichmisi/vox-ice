@@ -77,3 +77,38 @@ fn lego_inset_shrinks_voxel_silhouette() {
     );
     assert_eq!(again, solid);
 }
+
+#[test]
+fn voxel_scale_grows_and_shrinks_silhouette() {
+    let (m, p) = setup();
+    let cam = frame_camera(&m, 45.0, 35.0, 50.0);
+    let fg = |f: &crate::Frame| {
+        f.rgba
+            .chunks(4)
+            .filter(|px| *px != [24, 26, 32, 255] && *px != [96, 90, 80, 255])
+            .count()
+    };
+    let at = |s: f32| {
+        render_model(
+            &m,
+            &p,
+            &cam,
+            64,
+            48,
+            &RenderOpts {
+                cell_size: s,
+                ..Default::default()
+            },
+        )
+    };
+    let (small, unit, big) = (fg(&at(0.5)), fg(&at(1.0)), fg(&at(2.0)));
+    assert!(
+        unit > 0 && big > unit && small < unit,
+        "scale must resize the silhouette: 0.5->{small} 1->{unit} 2->{big}"
+    );
+    // Scale 1 is exactly the historical unit rendering.
+    assert_eq!(
+        at(1.0),
+        render_model(&m, &p, &cam, 64, 48, &RenderOpts::default())
+    );
+}

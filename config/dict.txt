@@ -216,3 +216,5 @@
 "Free"=""
 "View Cube"=""
 "denoise save writes the After frame shown here"=""
+"Stop Turntable"=""
+"Turntable running…"=""

@@ -14,6 +14,7 @@ impl VoxIceApp {
                 Mode::Model => {
                     let avail = ui.available_size();
                     let (rect, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
+                    self.last_central_rect = Some(rect);
                     if !self.doc.models.is_empty() {
                         paint_scene(
                             ui,
@@ -148,18 +149,7 @@ impl VoxIceApp {
                                 if response.drag_started_by(PointerButton::Primary) {
                                     if let Some(pos) = response.interact_pointer_pos() {
                                         if let Some((origin, dir)) = self.ray_at(rect, pos) {
-                                            let mut placed: Option<[i32; 3]> = None;
-                                            if dir[2] < -1e-4 {
-                                                let t = -origin[2] / dir[2];
-                                                if t > 0.0 {
-                                                    placed = Some([
-                                                        (origin[0] + dir[0] * t).round() as i32,
-                                                        (origin[1] + dir[1] * t).round() as i32,
-                                                        0,
-                                                    ]);
-                                                }
-                                            }
-                                            if let Some(trans) = placed {
+                                            if let Some(trans) = Self::ground_point(origin, dir) {
                                                 self.world_place_pattern(trans);
                                             } else {
                                                 self.status =

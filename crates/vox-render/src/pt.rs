@@ -20,6 +20,8 @@ pub use film::apply_film;
 
 use crate::raycast::Camera;
 use crate::Frame;
+#[cfg(test)]
+use trace::fresnel;
 use trace::{add, cross, dot, norm, scale, sub, trace_path, Rng, TraceScene};
 
 /// Equirectangular environment map (from a Radiance `.hdr` decode).

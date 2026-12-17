@@ -1542,3 +1542,144 @@ fn autosave_write_mirror_and_clear_roundtrip() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn world_copy_captures_only_primary_group_siblings() {
+    // REA report 12 §2.2: ocopy payload = selected children of the
+    // primary selection's group ancestor.
+    use vox_core::scene::Node;
+    let mut app = VoxIceApp::default();
+    app.doc.models = vec![
+        Model::new([1, 1, 1]).unwrap(),
+        Model::new([1, 1, 1]).unwrap(),
+        Model::new([1, 1, 1]).unwrap(),
+    ];
+    let mut g = SceneGraph {
+        nodes: vec![],
+        layers: vec![],
+    };
+    let ta = vox_core::world::add_object(&mut g, 0, 0, [0, 0, 0]);
+    let tb = vox_core::world::add_object(&mut g, 1, 0, [5, 0, 0]);
+    let tc = vox_core::world::add_object(&mut g, 2, 0, [9, 0, 0]);
+    // Group A and B together; C stays at root.
+    let grp = vox_core::world::group_nodes(&mut g, &[ta, tb], "g");
+    assert!(grp >= 0);
+    app.doc.raw_chunks = vox_core::world::with_scene_chunks(vec![], &g);
+    app.selected_node = Some(ta);
+    app.multi_sel = vec![tb, tc];
+    app.world_copy_object(true);
+    assert_eq!(
+        app.obj_clipboards.len(),
+        2,
+        "only primary-group siblings captured: {}",
+        app.status
+    );
+    assert!(app
+        .obj_clipboards
+        .iter()
+        .all(|c| c.parent_group == Some(grp)));
+    // Root-level fallback (no group ancestor): all selected leaves.
+    let (mut app2, t1, t2) = two_object_app();
+    app2.selected_node = Some(t1);
+    app2.multi_sel = vec![t2];
+    app2.world_copy_object(true);
+    assert_eq!(
+        app2.obj_clipboards.len(),
+        2,
+        "root selections still copy (D-08 fallback)"
+    );
+    let _ = Node::Shape {
+        id: 0,
+        attrs: vec![],
+        models: vec![],
+    };
+}
+
+#[test]
+fn turntable_job_honours_cancellation() {
+    use super::turntable_job::{run_turntable_job, TurntableJob};
+    use std::sync::atomic::AtomicBool;
+    let dir = std::env::temp_dir().join(format!("voxice-ttjob-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut m = Model::new([2, 2, 2]).unwrap();
+    m.set(0, 0, 0, 1).unwrap();
+    let job = TurntableJob {
+        model: m,
+        palette: vox_core::Palette::default(),
+        materials: vox_core::material::default_materials(),
+        frames: 3,
+        angle_deg: 30.0,
+        azimuth0_deg: 0.0,
+        elevation_deg: 20.0,
+        blur: false,
+        pt_opts: None,
+        size: 64,
+        ambient: 0.3,
+        lego_inset: 0.0,
+        export_dir: dir.to_string_lossy().into_owned(),
+    };
+    let cancelled = AtomicBool::new(true);
+    assert_eq!(
+        run_turntable_job(&job, &cancelled),
+        0,
+        "pre-cancelled job writes nothing"
+    );
+    assert!(!dir.join("turntable_00.png").exists());
+    let live = AtomicBool::new(false);
+    assert_eq!(run_turntable_job(&job, &live), 3);
+    for i in 0..3 {
+        assert!(
+            dir.join(format!("turntable_{i:02}.png")).is_file(),
+            "frame {i}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn composite_scene_model_merges_world_positions() {
+    use super::project::composite_scene_model;
+    let (mut app, _t1, _t2) = two_object_app();
+    // t1 at [0,0,0] (model0 voxel (0,0,0)=2), t2 at [1,0,0] (model1 (0,0,0)=3).
+    let comp = composite_scene_model(&app.doc).expect("scene composites");
+    assert_eq!(comp.size(), [2, 1, 1]);
+    assert_eq!(comp.get(0, 0, 0).unwrap(), 2);
+    assert_eq!(comp.get(1, 0, 0).unwrap(), 3);
+    // Rotated leaf: rotate t1 +90 about Z at [10,0,0], snap must
+    // place its voxels along +Y in composite space.
+    let g = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    let t1 = app.selected_node.unwrap();
+    app.apply_scene_op("rot", |gr| {
+        vox_core::world::set_transform_frame0(
+            gr,
+            t1,
+            vox_core::world::quarter_turn(2, 1),
+            [10, 0, 0],
+        )
+    });
+    let _ = g;
+    let comp = composite_scene_model(&app.doc).expect("rotated scene composites");
+    // t1 voxel (0,0,0) -> world (10,0,0); t2 voxel -> (1,0,0) unrotated.
+    // Union bbox x:1..10, y:0..0 -> size [10,1,1], idx2 at x=9, idx3 at x=0.
+    assert_eq!(comp.size(), [10, 1, 1], "size {:?}", comp.size());
+    assert_eq!(comp.get(9, 0, 0).unwrap(), 2);
+    assert_eq!(comp.get(0, 0, 0).unwrap(), 3);
+    // No scene graph -> None (caller falls back to first model).
+    app.doc.raw_chunks.clear();
+    assert!(composite_scene_model(&app.doc).is_none());
+}
+
+#[test]
+fn ground_point_hits_plane_and_rejects_horizon() {
+    let gp = VoxIceApp::ground_point;
+    // Straight down from (1.4, 2.6, 10): rounds to cell (1,3).
+    assert_eq!(gp([1.4, 2.6, 10.0], [0.0, 0.0, -1.0]), Some([1, 3, 0]));
+    // Slanted: t=10/1=10 at dir z=-1 (unnormalized ok): x=0+0.5*10=5.
+    assert_eq!(gp([0.0, 0.0, 10.0], [0.5, 0.0, -1.0]), Some([5, 0, 0]));
+    // Horizon-parallel and upward rays never reach the plane.
+    assert_eq!(gp([0.0, 0.0, 10.0], [1.0, 0.0, 0.0]), None);
+    assert_eq!(gp([0.0, 0.0, 10.0], [0.0, 0.0, 1.0]), None);
+    // Below plane looking down: t negative -> None.
+    assert_eq!(gp([0.0, 0.0, -3.0], [0.0, 0.0, -1.0]), None);
+}

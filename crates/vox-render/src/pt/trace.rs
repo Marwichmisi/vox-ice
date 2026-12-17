@@ -69,10 +69,23 @@ fn refract(d: [f32; 3], n: [f32; 3], eta: f32) -> Option<[f32; 3]> {
         Some(norm(add(scale(d, eta), scale(n, eta * cosi - k.sqrt()))))
     }
 }
-fn fresnel(cosi: f32, ior: f32) -> f32 {
-    let f0 = ((1.0 - ior) / (1.0 + ior)).powi(2);
-    let m = 1.0 - cosi.clamp(0.0, 1.0);
-    f0 + (1.0 - f0) * m.powi(5)
+/// Exact unpolarized Fresnel reflectance for incidence cosine
+/// `cosi` entering a medium of relative IOR `ior` (eta = 1/ior):
+/// Snell-derived rs/rp average, with total internal reflection
+/// returning exactly 1. Replaces the former Schlick approximation
+/// so the glass Bernoulli branch probabilities (and their MIS
+/// pairing pdfs `f` / `1-f` on the next vertex) are exact.
+pub(super) fn fresnel(cosi: f32, ior: f32) -> f32 {
+    let cosi = cosi.clamp(0.0, 1.0);
+    let eta = 1.0 / ior.max(1.0);
+    let sin2_t = eta * eta * (1.0 - cosi * cosi);
+    if sin2_t >= 1.0 {
+        return 1.0; // total internal reflection
+    }
+    let cost = (1.0 - sin2_t).sqrt();
+    let rs = ((eta * cosi - cost) / (eta * cosi + cost)).powi(2);
+    let rp = ((eta * cost - cosi) / (eta * cost + cosi)).powi(2);
+    ((rs + rp) * 0.5).clamp(0.0, 1.0)
 }
 
 fn mat_float(m: &Material, key: &str, default: f32) -> f32 {
@@ -283,6 +296,11 @@ pub(super) fn trace_path(
                     }
                 };
                 let cosi = dot(scale(dir, -1.0), n).clamp(0.0, 1.0);
+                // Exact Fresnel (TIR included). The reflect/refract
+                // choice is Bernoulli(f): the emitted directions are
+                // delta lobes, so their MIS pairing pdfs on the next
+                // vertex are exactly the discrete choice
+                // probabilities f and 1-f (TIR forces f = 1).
                 let f = fresnel(cosi, ior);
                 if rng.next_f32() < f {
                     dir = reflect(dir, n);

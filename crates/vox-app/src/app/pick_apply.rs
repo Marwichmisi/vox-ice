@@ -167,6 +167,24 @@ impl VoxIceApp {
         Some(ray_for_pointer(&cam, rect, pointer))
     }
 
+    /// Ground-plane (z=0) intersection cell of a ray, rounded to
+    /// the nearest integer cell — shared by the world Pattern
+    /// brush and drag-&-drop placement (W-09/W-10). Pure helper.
+    pub(super) fn ground_point(origin: [f32; 3], dir: [f32; 3]) -> Option<[i32; 3]> {
+        if dir[2] >= -1e-4 {
+            return None;
+        }
+        let t = -origin[2] / dir[2];
+        if t <= 0.0 {
+            return None;
+        }
+        Some([
+            (origin[0] + dir[0] * t).round() as i32,
+            (origin[1] + dir[1] * t).round() as i32,
+            0,
+        ])
+    }
+
     pub(super) fn pick_at(&self, rect: egui::Rect, pointer: egui::Pos2) -> Option<Pick> {
         if self.doc.models.is_empty() {
             return None;

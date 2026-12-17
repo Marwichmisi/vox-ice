@@ -35,8 +35,9 @@ pub struct RenderOpts {
     /// Lego mode: shrink each voxel cube by this fraction (0..0.45)
     /// for hit testing (0 = solid cubes).
     pub cell_inset: f32,
-    /// SDF shape cell size: scales the sphere/cylinder/clay radius
-    /// (1.0 = unit voxels). Ignored by the cube raycaster.
+    /// Voxel scale (reference voxel-size display): 1.0 = unit
+    /// voxels. The cube raycaster traces in scaled space; SDF
+    /// shapes use it as their cell radius scale.
     pub cell_size: f32,
 }
 

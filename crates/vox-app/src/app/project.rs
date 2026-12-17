@@ -185,9 +185,12 @@ impl VoxIceApp {
         }
     }
 
-    /// `snap scene` (key 6): raycast PNG of the first model.
+    /// `snap scene` (key 6): raycast PNG of the whole scene
+    /// (composite of every visible leaf at its world frame),
+    /// falling back to the first model without a scene graph.
     pub(super) fn snap_scene_png(&mut self) {
-        if let Some(m) = self.doc.models.first().cloned() {
+        let m = composite_scene_model(&self.doc).or_else(|| self.doc.models.first().cloned());
+        if let Some(m) = m {
             let size = self.render_size.min(self.prefs.render_buffer.max(64));
             let f = self.render_current_frame(&m, size, 0);
             self.save_frame_png(
@@ -345,4 +348,80 @@ pub(super) fn clear_autosaves(paths: &[PathBuf]) {
     for p in paths {
         let _ = std::fs::remove_file(p);
     }
+}
+
+/// Composite every visible scene leaf into one model at world
+/// positions (frame-0, ancestor-composed via `world_frame_of`),
+/// shifted so the union bounding box starts at the origin and
+/// clipped to the 256-per-axis canvas. Later leaves win overlaps
+/// in graph order. Returns None without a scene or visible voxels.
+pub(super) fn composite_scene_model(doc: &vox_core::Document) -> Option<Model> {
+    let graph = vox_core::scene::parse_scene(&doc.raw_chunks).ok()?;
+    if graph.nodes.is_empty() {
+        return None;
+    }
+    let hidden = vox_core::world::hidden_shape_ids(&graph);
+    // shape id -> parent transform id
+    let mut placed: Vec<([i32; 3], u8)> = Vec::new();
+    for n in &graph.nodes {
+        let vox_core::scene::Node::Shape { id, models, .. } = n else {
+            continue;
+        };
+        if hidden.contains(id) {
+            continue;
+        }
+        let Some(&(mid, _)) = models.first() else {
+            continue;
+        };
+        let Some(model) = doc.models.get(mid as usize) else {
+            continue;
+        };
+        let parent_tid = graph.nodes.iter().find_map(|m| match m {
+            vox_core::scene::Node::Transform {
+                id: tid, child_id, ..
+            } if child_id == id => Some(*tid),
+            _ => None,
+        });
+        let (rot, trans) = parent_tid
+            .map(|tid| super::world_ops::world_frame_of(&graph, tid))
+            .unwrap_or(([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0; 3]));
+        for v in model.voxels() {
+            let p = [v.x as i32, v.y as i32, v.z as i32];
+            let w = [
+                rot[0][0] * p[0] + rot[0][1] * p[1] + rot[0][2] * p[2] + trans[0],
+                rot[1][0] * p[0] + rot[1][1] * p[1] + rot[1][2] * p[2] + trans[1],
+                rot[2][0] * p[0] + rot[2][1] * p[1] + rot[2][2] * p[2] + trans[2],
+            ];
+            placed.push((w, v.index));
+        }
+    }
+    if placed.is_empty() {
+        return None;
+    }
+    let mut lo = [i32::MAX; 3];
+    let mut hi = [i32::MIN; 3];
+    for (p, _) in &placed {
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+        }
+    }
+    let size = [
+        (hi[0] - lo[0] + 1) as u32,
+        (hi[1] - lo[1] + 1) as u32,
+        (hi[2] - lo[2] + 1) as u32,
+    ];
+    if size.iter().any(|&d| d == 0 || d > 256) {
+        return None;
+    }
+    let mut out = Model::new(size).ok()?;
+    for (p, idx) in &placed {
+        let c = [
+            (p[0] - lo[0]) as u32,
+            (p[1] - lo[1]) as u32,
+            (p[2] - lo[2]) as u32,
+        ];
+        let _ = out.set(c[0], c[1], c[2], *idx);
+    }
+    Some(out)
 }

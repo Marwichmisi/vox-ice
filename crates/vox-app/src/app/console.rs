@@ -118,6 +118,9 @@ impl VoxIceApp {
             "task" => match arg(1) {
                 Some("stop") => {
                     self.pt_playing = false;
+                    if let Some(c) = &self.turntable_cancel {
+                        c.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     self.status = "task stopped".into();
                 }
                 Some("play") => {
@@ -140,46 +143,33 @@ impl VoxIceApp {
                     None => self.status = "task photo: no model".into(),
                 },
                 Some("spin") => {
-                    // Synchronous turntable sweep to export/turntable.
+                    // Synchronous turntable sweep via the shared job
+                    // runner (R-07); the UI button uses the same
+                    // runner on a cancellable background thread.
                     match self.doc.models.first().cloned() {
                         Some(m) => {
-                            let size = 256u32.min(self.prefs.render_buffer.max(64));
-                            let mut written = 0usize;
                             let frames = self.turntable_frames.max(1);
-                            for i in 0..frames {
-                                let ang = self.turntable_angle_deg * i as f32 / frames as f32;
-                                let cam =
-                                    vox_render::raycast::frame_camera(&m, 45.0 + ang, 35.0, 50.0);
-                                let f = vox_render::render_model(
-                                    &m,
-                                    &self.doc.palette,
-                                    &cam,
-                                    size,
-                                    size,
-                                    &vox_render::raycast::RenderOpts {
-                                        ambient: self.prefs.ambient,
-                                        cell_size: self.cell_size,
-                                        cell_inset: if self.render_shape == RenderShape::Lego {
-                                            self.lego_inset
-                                        } else {
-                                            0.0
-                                        },
-                                        ..Default::default()
-                                    },
-                                );
-                                let p = std::path::PathBuf::from(format!(
-                                    "{}/turntable_{:02}.png",
-                                    self.prefs.export_dir, i
-                                ));
-                                if let Some(img) =
-                                    image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone())
-                                {
-                                    let _ = std::fs::create_dir_all(&self.prefs.export_dir);
-                                    if img.save(&p).is_ok() {
-                                        written += 1;
-                                    }
-                                }
-                            }
+                            let job = super::turntable_job::TurntableJob {
+                                model: m,
+                                palette: self.doc.palette.clone(),
+                                materials: self.doc.materials.clone(),
+                                frames,
+                                angle_deg: self.turntable_angle_deg / frames as f32,
+                                azimuth0_deg: 45.0,
+                                elevation_deg: 35.0,
+                                blur: false,
+                                pt_opts: None,
+                                size: 256u32.min(self.prefs.render_buffer.max(64)),
+                                ambient: self.prefs.ambient,
+                                lego_inset: if self.render_shape == RenderShape::Lego {
+                                    self.lego_inset
+                                } else {
+                                    0.0
+                                },
+                                export_dir: self.prefs.export_dir.clone(),
+                            };
+                            let cancel = std::sync::atomic::AtomicBool::new(false);
+                            let written = super::turntable_job::run_turntable_job(&job, &cancel);
                             self.status = format!("task spin: wrote {written} frame(s)");
                         }
                         None => self.status = "task spin: no model".into(),

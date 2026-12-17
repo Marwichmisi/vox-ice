@@ -42,6 +42,7 @@ mod shortcuts_world;
 mod side;
 mod timeline;
 mod turntable;
+mod turntable_job;
 mod types;
 mod ui;
 mod world_clip;
@@ -116,6 +117,9 @@ pub struct VoxIceApp {
     axis_y: bool,
     axis_z: bool,
     pattern_offset: [i32; 3],
+    /// Last frame's central viewport rect (drop placement aims at
+    /// its centre ground point; egui drop events carry no pointer).
+    last_central_rect: Option<egui::Rect>,
     brush_2d: bool,
     wrap_space: [i32; 3],
     region_mode: RegionMode,
@@ -145,6 +149,10 @@ pub struct VoxIceApp {
     turntable_frames: u32,
     turntable_angle_deg: f32,
     turntable_blur: bool,
+    /// Background turntable job cancellation token (R-07); `Some`
+    /// while a spawned job is running. `task stop` sets it.
+    turntable_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    turntable_progress: std::sync::Arc<std::sync::Mutex<String>>,
     /// A window screenshot requested via Ctrl+6 lands here.
     snap_pending: std::sync::Arc<std::sync::Mutex<Option<egui::ColorImage>>>,
     /// Denoised frame produced by the console `denoise exec`,
@@ -299,6 +307,7 @@ impl Default for VoxIceApp {
             axis_y: false,
             axis_z: false,
             pattern_offset: [0; 3],
+            last_central_rect: None,
             brush_2d: false,
             wrap_space: [0; 3],
             region_mode: RegionMode::SameColor,
@@ -328,6 +337,8 @@ impl Default for VoxIceApp {
             turntable_frames: 12,
             turntable_angle_deg: 30.0,
             turntable_blur: false,
+            turntable_cancel: None,
+            turntable_progress: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
             snap_pending: std::sync::Arc::new(std::sync::Mutex::new(None)),
             denoise_pending: None,
             denoise_before: None,

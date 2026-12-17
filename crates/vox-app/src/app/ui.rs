@@ -61,8 +61,16 @@ impl eframe::App for VoxIceApp {
                     if self.world_mode && self.pattern_model != before {
                         let mid = self.pattern_model as i32;
                         let layer = self.selected_layer;
+                        // egui drop events carry no pointer position:
+                        // place at the centre ground point of the
+                        // last viewport frame (fallback origin).
+                        let trans = self
+                            .last_central_rect
+                            .and_then(|r| self.ray_at(r, r.center()))
+                            .and_then(|(o, d)| Self::ground_point(o, d))
+                            .unwrap_or([0, 0, 0]);
                         self.apply_scene_op("Drop model into scene", |gr| {
-                            vox_core::world::add_object(gr, mid, layer, [0, 0, 0]) >= 0
+                            vox_core::world::add_object(gr, mid, layer, trans) >= 0
                         });
                     }
                 }

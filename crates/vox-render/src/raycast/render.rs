@@ -58,7 +58,12 @@ pub fn render_model(
                 ]);
                 (cam.eye, d)
             };
-            let pixel = match trace(model, origin, dir, None, opts.cell_inset, None) {
+            // Voxel scale (R-05): trace in unit space by dividing
+            // the ray origin by cell_size (directions/normals are
+            // scale-invariant); the ground grid follows suit.
+            let s = opts.cell_size.max(0.01);
+            let t_origin = [origin[0] / s, origin[1] / s, origin[2] / s];
+            let pixel = match trace(model, t_origin, dir, None, opts.cell_inset, None) {
                 Some(hit) => {
                     let c = palette.get(hit.index);
                     let normal = hit.normal;
@@ -69,10 +74,10 @@ pub fn render_model(
                 }
                 None => match (opts.ground_color, dir[2] < -0.001) {
                     (Some(g), true) => {
-                        let t = -origin[2] / dir[2];
+                        let t = -t_origin[2] / dir[2];
                         if t > 0.0 {
-                            let px = origin[0] + dir[0] * t;
-                            let py = origin[1] + dir[1] * t;
+                            let px = t_origin[0] + dir[0] * t;
+                            let py = t_origin[1] + dir[1] * t;
                             let on_grid = px.fract().abs() < 0.04
                                 || px.fract() > 0.96
                                 || py.fract().abs() < 0.04
