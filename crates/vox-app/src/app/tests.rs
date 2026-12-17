@@ -1440,3 +1440,85 @@ fn replace_current_frame_overwrites_in_place() {
     assert!(app.journal.undo(&mut app.doc));
     assert_eq!(app.doc.models[src_mid as usize].get(0, 0, 0).unwrap(), 3);
 }
+
+#[test]
+fn world_paste_twice_is_verbatim_no_offset() {
+    // REA report 12 §2 [H]: PasteNodes inserts clipboard nodes at
+    // their stored translations — no stacking offset arithmetic.
+    let (mut app, t1, _t2) = two_object_app();
+    app.world_copy_object(true);
+    app.world_paste_object();
+    app.world_paste_object();
+    let g = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    let src_t = match g.node(t1) {
+        Some(vox_core::scene::Node::Transform { frames, .. }) => frames[0].translation,
+        _ => panic!("source must exist"),
+    };
+    let pasted: Vec<[i32; 3]> = g
+        .nodes
+        .iter()
+        .filter_map(|n| match n {
+            vox_core::scene::Node::Transform { frames, id, .. } if *id != t1 => {
+                // Only the two pastes of t1 share its source translation
+                // (t2 sits at [1,0,0] in the fixture).
+                let t = frames[0].translation;
+                (t == src_t).then_some(t)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        pasted.len(),
+        2,
+        "two pastes at the verbatim source transform: {pasted:?}"
+    );
+}
+
+#[test]
+fn world_boolean_multi_operand_fold_removes_operands() {
+    use vox_core::world::BoolOp;
+    // A=2 cells (0,0),(1,0); B=1 cell at (1,0); C=1 cell at (1,0)+ext.
+    let build = || {
+        let mut app = VoxIceApp::default();
+        let mut ma = Model::new([3, 1, 1]).unwrap();
+        ma.set(0, 0, 0, 2).unwrap();
+        ma.set(1, 0, 0, 2).unwrap();
+        let mut mb = Model::new([1, 1, 1]).unwrap();
+        mb.set(0, 0, 0, 3).unwrap();
+        let mut mc = Model::new([1, 1, 1]).unwrap();
+        mc.set(0, 0, 0, 4).unwrap();
+        app.doc.models = vec![ma, mb, mc];
+        let mut g = SceneGraph {
+            nodes: vec![],
+            layers: vec![],
+        };
+        let ta = vox_core::world::add_object(&mut g, 0, 0, [0, 0, 0]);
+        let tb = vox_core::world::add_object(&mut g, 1, 0, [1, 0, 0]);
+        let tc = vox_core::world::add_object(&mut g, 2, 0, [2, 0, 0]);
+        app.doc.raw_chunks = vox_core::world::with_scene_chunks(vec![], &g);
+        app.selected_node = Some(ta);
+        app.multi_sel = vec![tb, tc];
+        (app, ta, tb, tc)
+    };
+    // Union over A,B,C: cells x=0 (A=2), x=1 (A wins=2), x=2 (C=4).
+    let (mut app, ta, tb, tc) = build();
+    app.world_boolean(BoolOp::Union);
+    let r = &app.doc.models[3];
+    assert_eq!(r.voxel_count(), 3);
+    assert_eq!(r.get(0, 0, 0).unwrap(), 2);
+    assert_eq!(r.get(1, 0, 0).unwrap(), 2, "first writer wins the overlap");
+    assert_eq!(r.get(2, 0, 0).unwrap(), 4);
+    let g = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    for gone in [ta, tb, tc] {
+        assert!(g.node(gone).is_none(), "operand {gone} removed from scene");
+    }
+    assert!(
+        g.node(app.selected_node.unwrap()).is_some(),
+        "result remains"
+    );
+    // Intersect over A,B,C: only cells covered by ALL operands —
+    // none (C misses A/B cells) -> empty result model.
+    let (mut app, _, _, _) = build();
+    app.world_boolean(BoolOp::Intersect);
+    assert_eq!(app.doc.models[3].voxel_count(), 0);
+}

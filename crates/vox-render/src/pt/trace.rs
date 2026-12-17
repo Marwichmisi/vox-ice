@@ -110,7 +110,6 @@ pub(super) fn trace_path(
     let mut hit_any = false;
     let mut throughput = [1.0f32; 3];
     let mut radiance = [0.0f32; 3];
-    let mut first_hit = true;
     // Per-lobe bounce budgets + pdf of the direction that led here
     // (for MIS weighting of the sun disc on the next miss).
     let mut diff_left = opts.diffuse_bounces;
@@ -316,10 +315,12 @@ pub(super) fn trace_path(
                     .map(|m| mat_float(m, "_rough", rough_default))
                     .unwrap_or(rough_default);
                 let reflected = reflect(dir, n);
-                // GGX importance sampling (MIS-style gloss): the sun is
-                // a delta light evaluated on the first diffuse hit, so
-                // the GGX-sampled indirect lobe is the complementary
-                // estimator for the specular bounce.
+                // GGX importance sampling: direct sun is evaluated
+                // (MIS-weighted) at every diffuse vertex, including
+                // vertices reached through this specular bounce, and
+                // the sun disc seen on the ensuing miss is weighted
+                // against `last_pdf` below — the two estimators are
+                // the complementary MIS pair for the specular lobe.
                 let incoming = dir;
                 let (d, used_ggx) = match ggx_reflect(dir, n, rough, rng) {
                     Some(v) => (v, true),
@@ -348,9 +349,12 @@ pub(super) fn trace_path(
                 dir = d;
             }
             _ => {
-                // Direct sun lighting with shadow ray (first hit only),
-                // MIS-weighted against the BSDF continuation pdf.
-                if first_hit && opts.sun_enabled {
+                // Direct sun lighting with shadow ray at EVERY
+                // diffuse vertex (incl. after specular/scatter
+                // bounces), MIS-weighted against the cosine BSDF
+                // continuation pdf — paired with the sun-disc MIS
+                // weight applied on a miss via `last_pdf`.
+                if opts.sun_enabled {
                     let sun_dir = norm(opts.sun_dir);
                     let ndl = dot(n, sun_dir);
                     if ndl > 0.0 {
@@ -378,7 +382,6 @@ pub(super) fn trace_path(
                 last_pdf = (dot(dir, n) / std::f32::consts::PI).max(0.0);
             }
         }
-        first_hit = false;
         if throughput.iter().all(|v| *v < 0.001) {
             break;
         }

@@ -26,7 +26,7 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 |---|---|---|---|
 | P-01 | Nouveau / dupliquer / supprimer (trash) projet | 5 | 1,0 | | T-projet |
 | P-02 | Ouvrir / enregistrer / enregistrer-sous (Ctrl+O/S/Shift+S, Ctrl+P/Shift+P) | 5 | 1,0 | | T-projet |
-| P-03 | Drag & drop : ouvrir / importer projet / importer modèle | 2 | 0,5 | | T-drop |
+| P-03 | Drag & drop : ouvrir / importer projet / importer modèle | 2 | 1,0 | | T-drop |
 | P-04 | Liste projets du workspace (`$/vox`) | 2 | 1,0 | | T-projet |
 | P-05 | Sauvegarde auto + récupération après plantage (amélioration S1) | 2 | 0,5 | | T-autosave |
 | P-06 | Undo/redo global (Ctrl+Z/Y/Shift+Z, boutons, ≥ parité profondeur) | 5 | 1,0 | | T-undo |
@@ -35,7 +35,7 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | ID | Fonctionnalité | Poids | Statut | Test cible |
 |---|---|---|---|
 | M-01 | Modes vox/face/box/geo(line,square,circle)/code/pattern + raccourcis V/F/B/L/C/P | 5 | 1,0 | | T-brush-modes |
-| M-02 | Types attach/erase/paint + temporaires Maj, pipette Alt | 5 | 0,5 | | T-brush-types |
+| M-02 | Types attach/erase/paint + temporaires Maj, pipette Alt | 5 | 1,0 | | T-brush-types |
 | M-03 | Tailles de brosse (1–64 vox, cube/sphere, 2D/3D) +/- et Ctrl+Alt+drag | 2 | 1,0 | | T-brush-size |
 | M-04 | Mirror XYZ + Axis XYZ (1/2/3, Ctrl+1/2/3) | 5 | 1,0 | | T-mirror |
 | M-05 | Sélections marquee/brush/box, région (couleur/connectée 4-8), remove/replace | 5 | 1,0 | | T-select |
@@ -54,10 +54,10 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | W-03 | Déplacer/ranger : flèches/PgUpPgDn, G au sol, numérique −5000..5000, align min/center/max | 5 | 1,0 | | T-world-move |
 | W-04 | Rotation 90° X/Y/Z, flip XYZ, reset rotation, copier/coller transforms | 5 | 1,0 | | T-world-rot |
 | W-05 | Hide/show (Ctrl+H), ordre bring first/last/forward/backward | 2 | 1,0 | | T-world-order |
-| W-06 | Booléens union/intersect/subtract/replace | 5 | 0,5 | | T-world-bool |
+| W-06 | Booléens union/intersect/subtract/replace | 5 | 1,0 | | T-world-bool |
 | W-07 | Layers : 32 couches, nom/couleur, hide/show/sort/sélection par couche | 5 | 1,0 | | T-world-layer |
 | W-08 | Outline de scène (renommer, expand/close, multi-sélection) | 2 | 1,0 | | T-world-outline |
-| W-09 | Brushes monde : move/duplicate, pattern (rotate/move), wrap (espacements), marquee | 5 | 0,5 | | T-world-brush |
+| W-09 | Brushes monde : move/duplicate, pattern (rotate/move), wrap (espacements), marquee | 5 | 1,0 | | T-world-brush |
 | W-10 | Patterns : créer depuis sélection (réf. ou non), bibliothèque, drop dans la scène, match palette | 5 | 0,5 | | T-pattern |
 
 ### Palette & matériaux
@@ -81,20 +81,20 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 ### Renderer
 | ID | Fonctionnalité | Poids | Statut | Test cible |
 |---|---|---|---|
-| R-01 | Path-tracer progressif interactif (play/stop, SPP, taille, restart sur changement) | 5 | 0,5 | | T-pt-basic |
+| R-01 | Path-tracer progressif interactif (play/stop, SPP, taille, restart sur changement) | 5 | 1,0 | | T-pt-basic |
 | R-02 | Formes voxel : cube/lego/marching-cubes/clay/sphr/cyli + cell size | 5 | 0,5 | | T-pt-shapes |
 | R-03 | Lumière : soleil disque (pitch/yaw/area/couleur), ciel uniform/atmosphérique/IBL | 5 | 0,5 | | T-pt-light |
 | R-04 | Sampling : bounces diffuse/specular/scatter, clamp, MIS GGX/cloud, pixelisé, AA, ombres/TR, sparse | 5 | 0,5 | | T-pt-sample |
 | R-05 | Display rendu : grid/edge/ground/horizon/background (+transparent), échelle voxel | 2 | 0,5 | | T-pt-display |
-| R-06 | Caméra rendu : FOV 1–360, persp/SG/pano, DoF+lames+focus, film expo/vignette/ACES/gamma, bloom | 5 | 0,5 | | T-pt-camera |
+| R-06 | Caméra rendu : FOV 1–360, persp/SG/pano, DoF+lames+focus, film expo/vignette/ACES/gamma, bloom | 5 | 1,0 | | T-pt-camera |
 | R-07 | Image : Photo ≤12000², Turntable (frames/angle/motion blur), Anim (plage), tâche stop | 5 | 0,5 | | T-pt-image |
 | R-08 | Denoise OIDN (auto par frame en 0.99.7.1, fenêtre avant/après, save) | 2 | 0,5 | | T-pt-denoise |
 
 ### Animation
 | ID | Fonctionnalité | Poids | Statut | Test cible |
 |---|---|---|---|
-| A-01 | Timeline : ajouter/remplacer/supprimer keyframes, multi-sélection, dupliquer/déplacer/reverse | 5 | 0,5 | | T-anim-timeline |
-| A-02 | Pack/unpack modèles↔animation, loop, plage custom, playback speed, temps local/global | 5 | 0,5 | | T-anim-pack |
+| A-01 | Timeline : ajouter/remplacer/supprimer keyframes, multi-sélection, dupliquer/déplacer/reverse | 5 | 1,0 | | T-anim-timeline |
+| A-02 | Pack/unpack modèles↔animation, loop, plage custom, playback speed, temps local/global | 5 | 1,0 | | T-anim-pack |
 
 ### Console, raccourcis, préférences
 | ID | Fonctionnalité | Poids | Statut | Test cible |
@@ -116,11 +116,11 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 |---|---|---|---|
 | F-01 | Lecture `.vox` multi-générations (v150 spec / v200 samples, chunks §02) sur les 12 fixtures + corrompus | 5 | 1,0 | | T-vox-read |
 | F-02 | Écriture `.vox` fidèle (contenu relisible, round-trip voxels/palette/matériaux/graphe) | 5 | 1,0 | | T-vox-write |
-| F-03 | Import modèle : `.obj`, `.qb`, `.xraw`, `.png`, Slab6 `.vox` | 5 | 0,5 | | T-import-model |
+| F-03 | Import modèle : `.obj`, `.qb`, `.xraw`, `.png`, Slab6 `.vox` | 5 | 1,0 | | T-import-model |
 | F-04 | Export projet : `obj(+mtl+png), ply/mc, vox` + options (scale/axe/cw/merge/local/sélection) | 5 | 1,0 | | T-export-mesh |
 | F-05 | Export projet : `xraw, slab, qb, iso, 2d, slice, point/pcl, cube` | 5 | 0,5 | | T-export-vol |
 | F-06 | Import/export palette (PNG 256×1, ACT, VOX) + composants (mtl/render/camera/note/arg) | 5 | 0,5 | | T-comp-io |
-| F-07 | Import IBL `.hdr` + JPEG image ; réglages `.txt` | 2 | 0,5 | | T-ibl |
+| F-07 | Import IBL `.hdr` + JPEG image ; réglages `.txt` | 2 | 1,0 | | T-ibl |
 | F-08 | **Format `.ice` propre** : spec versionnée, lecture/écriture, round-trip exact | 5 | 1,0 | | T-ice |
 | F-09 | Fichiers corrompus : refus propre sans crash, document intact | 5 | 1,0 | | T-corrupt |
 
@@ -134,6 +134,7 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | D-05 | Pipette écran limitée à la fenêtre Vox Ice | egui/wgpu n’expose aucune capture du bureau OS ; la capture de la fenêtre échantillonne le clic suivant (PA-02 reste à 0,5) |
 | D-06 | Snap scène (touche 6) cadre le premier modèle | Le cadrage multi-modèles complet n’est pas reproduit ; le raccourci fenêtre Ctrl+6 est complet (C-04 reste à 0,5) |
 | D-07 | Halo du mode ciel « atmosphere » inventé | Aucun rendu de référence exécutable en clean-room pour valider les paramètres d’atmosphère ; le halo est une approximation documentée en code (R-03 reste à 0,5) |
+| D-08 | Capture de copie monde différente de la référence | REA (rapport 12 §2) : `ocopy` capture les enfants sélectionnés du groupe de la sélection (clonés + prémultiplication contexte) ; Vox Ice capture les objets feuille sélectionnés/multi-sélectionnés. Le collage lui-même est verbatim dans les deux (testé) ; W-01 reste à 0,5 |
 
 **Poids total actuel** : somme des lignes ci-dessus (à recalculer à chaque ajout de ligne en
 revue de phase). Le score n’est jamais annoncé sans le détail par ligne et les tests verts associés.
@@ -284,3 +285,42 @@ revue de phase). Le score n’est jamais annoncé sans le détail par ligne et l
     F-05 (octets PNG [U] invérifiables), F-06 (layout textcomp propre non comparé
     octet-à-octet à la référence). Suite : 182 tests verts (workspace, avec et sans
     `VOX_FIXTURES_DIR`), clippy `-D warnings` et fmt propres.
+- **2026-12-17 (round-4 closures + REA world-cmds, commits `841982d`→suite)** :
+  - REA (`docs/reverse/12-rea-world-cmds.md`, evidence packets `ev_a2f32cb5…` /
+    handlers `FUN_1400cfd70`/`FUN_1400c2e60`/`FUN_1400c3980`) : Paste verbatim sans
+    offset [H], Union/Intersect = pli N-aire sur liste lue à l’execute [H],
+    `aadd` = upsert par plage d’ids triée (`arev` = Reverse) [H].
+  - Promotions avec preuves nommées : `P-03` (`classify_drop` testé, slab inclus),
+    `M-02` (`apply_pick` extrait ; tests pipette Alt, swap Shift Attach/Erase,
+    refus Attach hors modèle), `W-06` (`world_frame_of` composé ancêtres dans
+    booléen **et** viewport, pli multi-opérandes testé, nœuds opérandes retirés
+    comme la queue commune REA), `W-09` (`world_duplicate_picked`/`world_place_pattern`
+    extraits et testés, wrap 3×3/9×9 testé), `R-01` (`accumulate_pass` extrait et
+    testé en moyenne courante), `R-06` (contrôles applicatifs DoF/lames/focus/bloom
+    branchés sur `pt_opts_for`, tests DoF/bloom/pano/film), `F-03` (fixtures
+    QB/XRAW/SLAB/OBJ/PNG générées par encodeur Python indépendant
+    `packaging/gen_import_fixtures.py`, parsées exactement), `A-01`
+    (`replace_current_frame` extrait et testé, `upsert_animation_frame` core testé ;
+    le choix de plage par l’appelant référence reste [U] — politique Vox Ice :
+    append au max+1 dense), `A-02` (`unpack_animation` préserve frames du leaf,
+    layer, attrs shape/entrées hors `_f`/`_loop` — corrigé et testé),
+    `F-07` (parseur `config.txt` + `--config` CLI + amorçage des prefs au démarrage,
+    testé). Correctifs trouvés par les tests : panic OBJ (déjà journalisé),
+    `bound()` sans composition d’ancêtres, `unpack` destructeur.
+  - Correctif rendu R-04 (sans promotion) : éclairage direct solaire MIS désormais
+    évalué à **chaque** sommet diffus (y compris après rebonds spéculaires/diffusion),
+    apparié au poids MIS du disque solaire à la sortie ; restes documentés : pdfs
+    Fresnel verre approximées, pas d’appariement MIS environnement pour le lobe GGX
+    indirect au-delà du disque solaire.
+  - **Score pondéré recalculé : 233,0/263 ≈ 88,6 %**, 48/63 lignes à 1,0,
+    **36/46 critiques à 100 %**. L’objectif ≥97 % + toutes critiques **n’est pas
+    atteint** : critiques restantes à 0,5 = W-01 (D-08), W-10 (placement au pointeur
+    du drag-drop non reproduit — event egui sans position monde), PA-02 (D-05),
+    R-02 (Clay = approximation SDF smooth-min), R-03 (D-07), R-04 (pdfs verre),
+    R-07 (turntable/anim synchrones sans annulation async), X-03 (goldens shaders
+    livrés non committables en clean-room), F-05 (octets PNG [U]), F-06 (layout
+    textcomp propre documenté). Non-critiques restantes : P-05 (intégration
+    write/recover/delete liée au frame UI), M-11 (painter non testable headless),
+    C-04 (D-06), R-05 (échelle voxel via cell_size SDF seul), R-08 (lib OIDN native
+    indisponible). Suite : 209 tests verts (avec et sans `VOX_FIXTURES_DIR`),
+    clippy `-D warnings` et fmt propres.

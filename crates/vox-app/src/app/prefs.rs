@@ -196,12 +196,85 @@ pub fn config_path() -> PathBuf {
     base.join("vox-ice").join("config.toml")
 }
 
+/// Apply a parsed reference `config.txt` (F-07) over these prefs:
+/// `io_obj`/`io_mc` axis+scale, `io_cube` margin, `io_2d` sprite
+/// parameters, `io_iso` outline, `view.ui_scale`, and the
+/// workspace/export directory keys (`$/vox` -> relative `vox`).
+pub fn apply_ref_config(p: &mut Prefs, cfg: &vox_formats::configtxt::RefConfig) {
+    if let Some(axis) = cfg.mesh_axis("io_obj") {
+        p.io_axis = axis;
+    }
+    if let Some(axis) = cfg.mesh_axis("io_mc") {
+        p.io_mc_axis = axis;
+    }
+    p.mesh_scale = cfg.mesh_scale("io_obj");
+    p.io_cube_margin = cfg.cube_margin();
+    let s2d = cfg.sprite2d_params();
+    p.io_2d_size = s2d.size_px;
+    p.io_2d_shadow = s2d.shadow;
+    p.io_2d_outline = s2d.outline;
+    p.io_iso_outline = cfg.iso_params().outline;
+    p.ui_scale = cfg.ui_scale();
+    let strip_root = |v: &str| v.strip_prefix("$/").unwrap_or(v).to_string();
+    if let Some(d) = cfg.get("workspace", "dir_model") {
+        p.workspace_dir = strip_root(d);
+    }
+    if let Some(d) = cfg.get("workspace", "dir_export") {
+        p.export_dir = strip_root(d);
+    }
+}
+
+/// Probe the shipped-layout `config.txt` locations (cwd `config/`,
+/// next to the executable's `config/`, dict sibling) and apply the
+/// first that parses. Returns true when a config was applied.
+pub fn apply_shipped_config(p: &mut Prefs) -> bool {
+    let mut candidates = vec![PathBuf::from("config/config.txt")];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("config/config.txt"));
+        }
+    }
+    if let Some(parent) = PathBuf::from(&p.dict_path).parent() {
+        candidates.push(parent.join("config.txt"));
+    }
+    for path in candidates {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            apply_ref_config(p, &vox_formats::configtxt::parse_ref_config(&text));
+            return true;
+        }
+    }
+    false
+}
+
 pub fn load() -> Prefs {
     let path = config_path();
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Prefs::default();
-    };
-    toml::from_str(&text).unwrap_or_default()
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut prefs: Prefs = toml::from_str(&text).unwrap_or_default();
+    // Reference `config.txt` (shipped layout) seeds io_*/view
+    // settings; keys the user's TOML sets explicitly win over it.
+    let toml_keys: Vec<String> = toml::from_str::<toml::Value>(&text)
+        .ok()
+        .and_then(|v| v.as_table().map(|t| t.keys().cloned().collect()))
+        .unwrap_or_default();
+    if apply_shipped_config(&mut prefs) {
+        let from_toml: Prefs = toml::from_str(&text).unwrap_or_default();
+        if toml_keys.iter().any(|k| k == "io_axis") {
+            prefs.io_axis = from_toml.io_axis;
+        }
+        if toml_keys.iter().any(|k| k == "io_mc_axis") {
+            prefs.io_mc_axis = from_toml.io_mc_axis;
+        }
+        if toml_keys.iter().any(|k| k == "mesh_scale") {
+            prefs.mesh_scale = from_toml.mesh_scale;
+        }
+        if toml_keys.iter().any(|k| k == "io_cube_margin") {
+            prefs.io_cube_margin = from_toml.io_cube_margin;
+        }
+        if toml_keys.iter().any(|k| k == "ui_scale") {
+            prefs.ui_scale = from_toml.ui_scale;
+        }
+    }
+    prefs
 }
 
 pub fn save(prefs: &Prefs) -> std::io::Result<()> {
@@ -262,5 +335,30 @@ mod tests {
         assert!(!back.merge_faces);
         assert!(back.cam_slots[3].is_some());
         assert!(back.cam_slots[0].is_none());
+    }
+
+    #[test]
+    fn shipped_config_txt_seeds_io_prefs() {
+        // F-07: reference config.txt blocks map onto prefs fields.
+        let text = "workspace :\n{\n dir_model : [[$/vox]]\n dir_export : [[$/export]]\n}\n\
+            io_obj :\n{\n scale : '0.25'\n axis : 'XYZ'\n}\n\
+            io_mc :\n{\n axis : 'XZ-Y'\n}\n\
+            io_cube :\n{\n margin : '0.3'\n}\n\
+            io_2d :\n{\n size : '8'\n shadow : '0'\n outline : '1'\n}\n\
+            io_iso :\n{\n outline : '0'\n}\n\
+            view :\n{\n ui_scale : '1.5'\n}\n";
+        let cfg = vox_formats::configtxt::parse_ref_config(text);
+        let mut p = Prefs::default();
+        apply_ref_config(&mut p, &cfg);
+        assert_eq!(p.io_axis, "XYZ");
+        assert_eq!(p.io_mc_axis, "XZ-Y");
+        assert!((p.mesh_scale - 0.25).abs() < 1e-6);
+        assert!((p.io_cube_margin - 0.3).abs() < 1e-6);
+        assert_eq!(p.io_2d_size, 8);
+        assert!(!p.io_2d_shadow && p.io_2d_outline);
+        assert!(!p.io_iso_outline);
+        assert!((p.ui_scale - 1.5).abs() < 1e-6);
+        assert_eq!(p.workspace_dir, "vox");
+        assert_eq!(p.export_dir, "export");
     }
 }

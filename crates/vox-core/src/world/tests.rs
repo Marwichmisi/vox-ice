@@ -305,3 +305,109 @@ fn animation_add_remove_reverse() {
     assert_eq!(rev[1].0, 1);
     assert_ne!(rev[0].1, 0, "entries actually reversed");
 }
+
+#[test]
+fn animation_upsert_replaces_and_sorts() {
+    let mut g = pack_animation(2, [0, 0, 0]);
+    assert_eq!(animation_models(&g).len(), 2);
+    // Overwrite existing frame id 1 (REA aadd upsert semantics).
+    assert!(upsert_animation_frame(&mut g, 1, 7));
+    let anims = animation_models(&g);
+    assert_eq!(anims.len(), 2, "upsert must not grow the frame list");
+    assert_eq!(anims[1], (1, 7));
+    // Frame 0 exists: upsert replaces its model, list stays sorted.
+    assert!(upsert_animation_frame(&mut g, 0, 9));
+    assert!(upsert_animation_frame(&mut g, 5, 8));
+    let anims = animation_models(&g);
+    let fs: Vec<i32> = anims.iter().map(|(f, _)| *f).collect();
+    assert_eq!(
+        fs,
+        vec![0, 1, 5],
+        "frames sorted by id after upserts: {fs:?}"
+    );
+    assert_eq!(anims[0], (0, 9));
+    // add_animation_frame now delegates to upsert at max+1.
+    assert!(add_animation_frame(&mut g, 3));
+    let anims = animation_models(&g);
+    assert_eq!(anims.last().map(|&(f, m)| (f, m)), Some((6, 3)));
+}
+
+#[test]
+fn unpack_preserves_leaf_frame_layer_and_attrs() {
+    let mut g = pack_animation(2, [5, 6, 7]);
+    // Dirty the packed graph: leaf layer 3, shape _name, entry _foo.
+    for n in &mut g.nodes {
+        match n {
+            Node::Transform {
+                id: 2, layer_id, ..
+            } => *layer_id = 3,
+            Node::Shape { attrs, models, .. } => {
+                attrs.push(("_name".into(), "hero".into()));
+                for (_, a) in models.iter_mut() {
+                    a.push(("_foo".into(), "bar".into()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let un = unpack_animation(&g);
+    let shapes: Vec<&Node> = un
+        .nodes
+        .iter()
+        .filter(|n| matches!(n, Node::Shape { .. }))
+        .collect();
+    assert_eq!(shapes.len(), 2, "one leaf shape per frame");
+    for s in &shapes {
+        assert_eq!(
+            dict_get(
+                match s {
+                    Node::Shape { attrs, .. } => attrs,
+                    _ => unreachable!(),
+                },
+                "_name"
+            ),
+            Some("hero")
+        );
+        assert_eq!(
+            dict_get(
+                match s {
+                    Node::Shape { attrs, .. } => attrs,
+                    _ => unreachable!(),
+                },
+                "_loop"
+            ),
+            None,
+            "_loop dropped by design"
+        );
+        match s {
+            Node::Shape { models, .. } => {
+                assert_eq!(models.len(), 1);
+                assert!(dict_get(&models[0].1, "_f").is_none(), "_f dropped");
+                assert_eq!(
+                    dict_get(&models[0].1, "_foo"),
+                    Some("bar"),
+                    "entry attrs preserved"
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
+    let leaves: Vec<&Node> = un
+        .nodes
+        .iter()
+        .filter(|n| matches!(n, Node::Transform { id, .. } if *id >= 2))
+        .collect();
+    assert_eq!(leaves.len(), 2);
+    for l in &leaves {
+        match l {
+            Node::Transform {
+                frames, layer_id, ..
+            } => {
+                assert_eq!(*layer_id, 3, "leaf layer preserved (not hardcoded 0)");
+                assert_eq!(frames[0].translation, [5, 6, 7], "leaf frame preserved");
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(un.layers.len(), 32, "layer table kept");
+}

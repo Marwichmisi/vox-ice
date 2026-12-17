@@ -454,6 +454,20 @@ impl VoxIceApp {
             },
         );
         let new_trans = apply_rt(&rot_a, ta, lo);
+        // Operand nodes (transform + shape child) removed on success.
+        let operand_ids: Vec<i32> = std::iter::once(a_id)
+            .chain(b_ids.iter().copied())
+            .flat_map(|tid| {
+                let child = match g.node(tid) {
+                    Some(vox_core::scene::Node::Transform { child_id, .. }) => Some(*child_id),
+                    _ => None,
+                };
+                match child {
+                    Some(c) => vec![tid, c],
+                    None => vec![tid],
+                }
+            })
+            .collect();
         let mut new_tid: Option<i32> = None;
         self.apply_scene_op("boolean", |gr| {
             let tid = vox_core::world::add_object(gr, new_mid, layer_a, new_trans);
@@ -488,6 +502,12 @@ impl VoxIceApp {
                 None => (rot_a, new_trans),
             };
             let ok = vox_core::world::set_transform_frame0(gr, tid, lrot, ltrans);
+            if ok {
+                // REA shared tail (report 12 §3): operands are
+                // REMOVED, only the baked result stays in the scene
+                // (their models remain in the document registry).
+                vox_core::world::delete_nodes(gr, &operand_ids);
+            }
             new_tid = Some(tid);
             ok
         });

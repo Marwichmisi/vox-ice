@@ -91,12 +91,53 @@ pub fn frame_index_at(time: f32, count: usize, looping: bool) -> usize {
 
 /// Unpack an animation graph into one transform->shape leaf per
 /// frame model (dropping `_f`/`_loop`), keeping the layer table.
+/// The original leaf transform's frames and layer, the shape's
+/// other attrs, and per-model entry attrs (minus `_f`) are
+/// preserved on every unpacked leaf.
 /// Returns the input graph unchanged when it has no animation.
 pub fn unpack_animation(graph: &SceneGraph) -> SceneGraph {
     let anims = animation_models(graph);
     if anims.is_empty() {
         return graph.clone();
     }
+    // Source shape (first carrying `_f`) + its parent leaf transform.
+    let (shape_attrs, entry_attrs, leaf_frames, leaf_layer) = graph
+        .nodes
+        .iter()
+        .find_map(|n| match n {
+            Node::Shape { id, attrs, models }
+                if models.iter().any(|(_, a)| dict_get(a, "_f").is_some()) =>
+            {
+                let keep = |a: &Vec<(String, String)>, drop_key: &str| {
+                    a.iter()
+                        .filter(|(k, _)| k != drop_key)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                let leaf = graph.nodes.iter().find_map(|m| match m {
+                    Node::Transform {
+                        child_id,
+                        frames,
+                        layer_id,
+                        ..
+                    } if child_id == id => Some((frames.clone(), *layer_id)),
+                    _ => None,
+                });
+                let (frames, layer) = leaf.unwrap_or_else(|| (vec![Frame::new([0, 0, 0])], 0));
+                let mut by_frame: Vec<(i32, Vec<(String, String)>)> = models
+                    .iter()
+                    .filter_map(|(_, a)| {
+                        dict_get(a, "_f")
+                            .and_then(|s| s.parse::<i32>().ok())
+                            .map(|f| (f, keep(a, "_f")))
+                    })
+                    .collect();
+                by_frame.sort_by_key(|(f, _)| *f);
+                Some((keep(attrs, "_loop"), by_frame, frames, layer))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| (Vec::new(), Vec::new(), vec![Frame::new([0, 0, 0])], 0));
     let mut nodes = vec![
         Node::Transform {
             id: 0,
@@ -118,17 +159,22 @@ pub fn unpack_animation(graph: &SceneGraph) -> SceneGraph {
         if let Node::Group { children, .. } = &mut nodes[1] {
             children.push(tid);
         }
+        let entry = entry_attrs
+            .iter()
+            .find(|(f, _)| *f == _frame)
+            .map(|(_, a)| a.clone())
+            .unwrap_or_default();
         nodes.push(Node::Transform {
             id: tid,
             attrs: vec![],
             child_id: sid,
-            layer_id: 0,
-            frames: vec![Frame::new([0, 0, 0])],
+            layer_id: leaf_layer,
+            frames: leaf_frames.clone(),
         });
         nodes.push(Node::Shape {
             id: sid,
-            attrs: vec![],
-            models: vec![(mid, vec![])],
+            attrs: shape_attrs.clone(),
+            models: vec![(mid, entry)],
         });
     }
     SceneGraph {
@@ -205,19 +251,49 @@ pub fn renumber_animation(graph: &mut SceneGraph) -> bool {
     false
 }
 
-/// Append a frame entry for `model_id` to the animation shape.
-pub fn add_animation_frame(graph: &mut SceneGraph, model_id: i32) -> bool {
+/// Upsert frame `frame_id` -> `model_id` in the animation shape
+/// (REA `aadd` semantics, report 12 §4: frames are an id-indexed
+/// set rebuilt sorted by id; adding an existing id overwrites its
+/// payload — Add IS the frame-replace path). Entries stay sorted
+/// by `_f`. Returns false when no animation shape exists.
+pub fn upsert_animation_frame(graph: &mut SceneGraph, frame_id: i32, model_id: i32) -> bool {
     for n in &mut graph.nodes {
         if let Node::Shape { models, .. } = n {
             let has = models.iter().any(|(_, a)| dict_get(a, "_f").is_some());
             if has {
-                let f = models.len() as i32;
-                models.push((model_id, vec![("_f".into(), f.to_string())]));
+                if let Some(entry) = models.iter_mut().find(|(_, a)| {
+                    dict_get(a, "_f").and_then(|s| s.parse::<i32>().ok()) == Some(frame_id)
+                }) {
+                    entry.0 = model_id;
+                } else {
+                    models.push((model_id, vec![("_f".into(), frame_id.to_string())]));
+                    models.sort_by_key(|(_, a)| {
+                        dict_get(a, "_f")
+                            .and_then(|s| s.parse::<i32>().ok())
+                            .unwrap_or(i32::MAX)
+                    });
+                }
                 return true;
             }
         }
     }
     false
+}
+
+/// Append a frame entry for `model_id` to the animation shape
+/// (next dense id after the current maximum, via upsert).
+pub fn add_animation_frame(graph: &mut SceneGraph, model_id: i32) -> bool {
+    let mut next = 0i32;
+    for n in &graph.nodes {
+        if let Node::Shape { models, .. } = n {
+            for (_, a) in models.iter() {
+                if let Some(f) = dict_get(a, "_f").and_then(|s| s.parse::<i32>().ok()) {
+                    next = next.max(f + 1);
+                }
+            }
+        }
+    }
+    upsert_animation_frame(graph, next, model_id)
 }
 
 /// Remove the frame currently at position `frame` (by `_f` value) from

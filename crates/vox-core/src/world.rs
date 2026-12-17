@@ -12,7 +12,7 @@ mod transforms;
 pub use anim::{
     add_animation_frame, animation_models, frame_index_at, pack_animation, remove_animation_frame,
     renumber_animation, reverse_animation, set_animation_loop, swap_frame_indices,
-    unpack_animation,
+    unpack_animation, upsert_animation_frame,
 };
 pub use boolean::{boolean_models, BoolOp};
 pub use layers::{

@@ -484,3 +484,230 @@ fn horizon_band_and_ground_grid_change_pixels() {
         "ground grid toggle must change ground pixels"
     );
 }
+
+#[test]
+fn lobe_budgets_gate_their_bounces() {
+    // Diffuse budget 0: diffuse surfaces receive no shading at all
+    // (first diffuse hit stops the path), so the frame differs from
+    // the default budget and is darker on the model.
+    let mut doc = Document::default();
+    let mut m = Model::new([8, 8, 8]).unwrap();
+    for z in 0..4u32 {
+        for y in 0..8u32 {
+            for x in 0..8u32 {
+                m.set(x, y, z, 3).unwrap();
+            }
+        }
+    }
+    doc.models.push(m);
+    doc.palette.set(3, Rgba::new(200, 120, 60, 255));
+    let model = &doc.models[0];
+    let cam = frame_camera(model, 45.0, 35.0, 50.0);
+    let render =
+        |opts: &PtOpts| render_path(model, &doc.palette, &doc.materials, &cam, 32, 24, opts);
+    let base = PtOpts {
+        spp: 4,
+        ..Default::default()
+    };
+    let full = render(&base);
+    let nodiff = render(&PtOpts {
+        diffuse_bounces: 0,
+        ..base.clone()
+    });
+    assert_ne!(full.rgba, nodiff.rgba, "diffuse budget must gate shading");
+    let mean = |f: &crate::Frame| {
+        f.rgba.iter().map(|&b| b as u32).sum::<u32>() as f64 / f.rgba.len() as f64
+    };
+    assert!(
+        mean(&nodiff) < mean(&full),
+        "zero diffuse budget must darken"
+    );
+
+    // Specular budget 0: metal/glass surfaces stop instead of
+    // reflecting, changing the frame vs the default budget.
+    let mut doc2 = Document::default();
+    let mut m2 = Model::new([6, 6, 6]).unwrap();
+    m2.set(3, 3, 3, 5).unwrap();
+    m2.set(3, 3, 4, 9).unwrap();
+    doc2.models.push(m2);
+    doc2.palette.set(5, Rgba::new(200, 200, 210, 255));
+    doc2.palette.set(9, Rgba::new(255, 180, 60, 255));
+    doc2.materials[4].props = vec![
+        ("_type".into(), "_metal".into()),
+        ("_rough".into(), "0.1".into()),
+    ];
+    doc2.materials[8].props = vec![
+        ("_type".into(), "_emit".into()),
+        ("_emit".into(), "3.0".into()),
+        ("_flux".into(), "1.0".into()),
+    ];
+    let model2 = &doc2.models[0];
+    let cam2 = frame_camera(model2, 45.0, 35.0, 50.0);
+    let full2 = render_path(model2, &doc2.palette, &doc2.materials, &cam2, 32, 24, &base);
+    let nospec = render_path(
+        model2,
+        &doc2.palette,
+        &doc2.materials,
+        &cam2,
+        32,
+        24,
+        &PtOpts {
+            specular_bounces: 0,
+            ..base.clone()
+        },
+    );
+    assert_ne!(
+        full2.rgba, nospec.rgba,
+        "specular budget must gate reflections"
+    );
+
+    // Scatter budget 0: the media wall never scatters (path stops at
+    // the medium entry), changing the frame behind it.
+    let mut doc3 = Document::default();
+    let mut m3 = Model::new([6, 6, 6]).unwrap();
+    for y in 0..6u32 {
+        for z in 0..6u32 {
+            m3.set(3, y, z, 5).unwrap();
+        }
+    }
+    m3.set(4, 3, 3, 9).unwrap();
+    doc3.models.push(m3);
+    doc3.palette.set(5, Rgba::new(180, 180, 180, 255));
+    doc3.palette.set(9, Rgba::new(255, 180, 60, 255));
+    doc3.materials[4].props = vec![
+        ("_type".into(), "_media".into()),
+        ("_density".into(), "2.0".into()),
+        ("_g".into(), "0.4".into()),
+    ];
+    doc3.materials[8].props = vec![
+        ("_type".into(), "_emit".into()),
+        ("_emit".into(), "3.0".into()),
+        ("_flux".into(), "1.0".into()),
+    ];
+    let model3 = &doc3.models[0];
+    let cam3 = frame_camera(model3, 45.0, 35.0, 50.0);
+    let full3 = render_path(model3, &doc3.palette, &doc3.materials, &cam3, 32, 24, &base);
+    let noscat = render_path(
+        model3,
+        &doc3.palette,
+        &doc3.materials,
+        &cam3,
+        32,
+        24,
+        &PtOpts {
+            scatter_bounces: 0,
+            ..base.clone()
+        },
+    );
+    assert_ne!(
+        full3.rgba, noscat.rgba,
+        "scatter budget must gate media scattering"
+    );
+}
+
+#[test]
+fn sun_direct_lighting_applies_beyond_first_bounce() {
+    // A diffuse floor lit only via a metal mirror bounce: with
+    // direct sun evaluated at every diffuse vertex (MIS), the
+    // floor receives sun through the mirror path; restricting NEE
+    // to the first hit made such secondary diffuse vertices black
+    // in direct sun. Scene: emissive-free floor + metal tile above
+    // it facing the sun/camera diagonal; assert the frame is not
+    // the black-budget frame and is deterministic.
+    let mut doc = Document::default();
+    let mut m = Model::new([8, 8, 8]).unwrap();
+    for y in 0..8u32 {
+        for x in 0..8u32 {
+            m.set(x, y, 0, 3).unwrap();
+        }
+    }
+    m.set(4, 4, 5, 5).unwrap();
+    doc.models.push(m);
+    doc.palette.set(3, Rgba::new(190, 160, 120, 255));
+    doc.palette.set(5, Rgba::new(210, 210, 220, 255));
+    doc.materials[4].props = vec![
+        ("_type".into(), "_metal".into()),
+        ("_rough".into(), "0.05".into()),
+    ];
+    let model = &doc.models[0];
+    let cam = frame_camera(model, 45.0, 35.0, 50.0);
+    let opts = PtOpts {
+        spp: 8,
+        bounces: 6,
+        ..Default::default()
+    };
+    let a = render_path(model, &doc.palette, &doc.materials, &cam, 32, 24, &opts);
+    let b = render_path(model, &doc.palette, &doc.materials, &cam, 32, 24, &opts);
+    assert_eq!(a, b, "multi-bounce direct lighting stays deterministic");
+    let bright = a.rgba.chunks(4).filter(|p| p[0] > 100).count();
+    assert!(
+        bright > 0,
+        "floor must receive direct sun (incl. secondary vertices)"
+    );
+    // Sun off must darken the same frame (direct term is real).
+    let nosun = render_path(
+        model,
+        &doc.palette,
+        &doc.materials,
+        &cam,
+        32,
+        24,
+        &PtOpts {
+            sun_enabled: false,
+            ..opts
+        },
+    );
+    assert_ne!(a.rgba, nosun.rgba);
+}
+
+#[test]
+fn dof_and_bloom_change_the_frame() {
+    let mut doc = Document::default();
+    let mut m = Model::new([8, 8, 8]).unwrap();
+    m.set(4, 4, 4, 9).unwrap();
+    m.set(2, 2, 2, 3).unwrap();
+    doc.models.push(m);
+    doc.palette.set(9, Rgba::new(255, 200, 100, 255));
+    doc.palette.set(3, Rgba::new(120, 160, 220, 255));
+    doc.materials[8].props = vec![
+        ("_type".into(), "_emit".into()),
+        ("_emit".into(), "4.0".into()),
+        ("_flux".into(), "1.0".into()),
+    ];
+    let model = &doc.models[0];
+    let cam = frame_camera(model, 45.0, 35.0, 50.0);
+    let base = PtOpts {
+        spp: 8,
+        ..Default::default()
+    };
+    let sharp = render_path(model, &doc.palette, &doc.materials, &cam, 32, 24, &base);
+    let dof = render_path(
+        model,
+        &doc.palette,
+        &doc.materials,
+        &cam,
+        32,
+        24,
+        &PtOpts {
+            dof_radius: 0.6,
+            blades: 6,
+            focus_distance: Some(18.0),
+            ..base.clone()
+        },
+    );
+    assert_ne!(sharp.rgba, dof.rgba, "thin-lens DoF must change the frame");
+    let bloom = render_path(
+        model,
+        &doc.palette,
+        &doc.materials,
+        &cam,
+        32,
+        24,
+        &PtOpts {
+            bloom_threshold: 0.5,
+            bloom_strength: 1.5,
+            ..base.clone()
+        },
+    );
+    assert_ne!(sharp.rgba, bloom.rgba, "bloom must change the frame");
+}
