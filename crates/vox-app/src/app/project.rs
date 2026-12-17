@@ -72,10 +72,11 @@ impl VoxIceApp {
         match std::fs::write(path, &bytes) {
             Ok(()) => {
                 // A successful save supersedes any autosave.
-                let _ = std::fs::remove_file("autosave.vox");
+                let mut stale = vec![PathBuf::from("autosave.vox")];
                 if let Some(parent) = path.parent() {
-                    let _ = std::fs::remove_file(parent.join("autosave.vox"));
+                    stale.push(parent.join("autosave.vox"));
                 }
+                clear_autosaves(&stale);
                 self.current_path = Some(path.to_path_buf());
                 self.path_text = path.display().to_string();
                 self.last_saved_revision = self.doc.revision;
@@ -321,4 +322,27 @@ pub(super) fn newest_autosave(
             Some(b) if mtime(p) > mtime(b) => Some(p),
             other => other,
         })
+}
+
+/// Write an autosave beside the project and mirror it to
+/// `./autosave.vox` so startup recovery finds it regardless of
+/// the project folder (P-05). Returns true when the primary
+/// target was written.
+pub(super) fn write_autosave(bytes: &[u8], target: &std::path::Path) -> bool {
+    if std::fs::write(target, bytes).is_err() {
+        return false;
+    }
+    let cwd_copy = PathBuf::from("autosave.vox");
+    if target != cwd_copy {
+        let _ = std::fs::write(&cwd_copy, bytes);
+    }
+    true
+}
+
+/// Delete every existing autosave at the given paths (successful
+/// save / new project supersede recovery copies).
+pub(super) fn clear_autosaves(paths: &[PathBuf]) {
+    for p in paths {
+        let _ = std::fs::remove_file(p);
+    }
 }

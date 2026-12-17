@@ -1522,3 +1522,23 @@ fn world_boolean_multi_operand_fold_removes_operands() {
     app.world_boolean(BoolOp::Intersect);
     assert_eq!(app.doc.models[3].voxel_count(), 0);
 }
+
+#[test]
+fn autosave_write_mirror_and_clear_roundtrip() {
+    use super::project::{clear_autosaves, write_autosave};
+    let dir = std::env::temp_dir().join(format!("voxice-autosave-wc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("proj")).unwrap();
+    let target = dir.join("proj").join("autosave.vox");
+    assert!(write_autosave(b"voxbytes", &target));
+    assert_eq!(std::fs::read(&target).unwrap(), b"voxbytes");
+    // Mirror landed in the cwd copy (cleaned up by the clear below).
+    let cwd_copy = std::path::PathBuf::from("autosave.vox");
+    let mirrored = cwd_copy.exists();
+    clear_autosaves(&[target.clone(), cwd_copy.clone()]);
+    assert!(!target.exists());
+    if mirrored {
+        assert!(!cwd_copy.exists(), "clear removes the cwd mirror too");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

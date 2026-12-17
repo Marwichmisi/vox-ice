@@ -150,14 +150,7 @@ impl eframe::App for VoxIceApp {
             if due {
                 let target = self.autosave_path();
                 if let Some(bytes) = self.doc_bytes_for(&target) {
-                    if std::fs::write(&target, &bytes).is_ok() {
-                        // Mirror to ./autosave.vox so startup
-                        // recovery finds it regardless of the
-                        // project folder (P-05).
-                        let cwd_copy = PathBuf::from("autosave.vox");
-                        if target != cwd_copy {
-                            let _ = std::fs::write(&cwd_copy, &bytes);
-                        }
+                    if super::project::write_autosave(&bytes, &target) {
                         self.last_autosave = Some(now);
                     }
                 }

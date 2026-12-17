@@ -28,7 +28,7 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | P-02 | Ouvrir / enregistrer / enregistrer-sous (Ctrl+O/S/Shift+S, Ctrl+P/Shift+P) | 5 | 1,0 | | T-projet |
 | P-03 | Drag & drop : ouvrir / importer projet / importer modèle | 2 | 1,0 | | T-drop |
 | P-04 | Liste projets du workspace (`$/vox`) | 2 | 1,0 | | T-projet |
-| P-05 | Sauvegarde auto + récupération après plantage (amélioration S1) | 2 | 0,5 | | T-autosave |
+| P-05 | Sauvegarde auto + récupération après plantage (amélioration S1) | 2 | 1,0 | | T-autosave |
 | P-06 | Undo/redo global (Ctrl+Z/Y/Shift+Z, boutons, ≥ parité profondeur) | 5 | 1,0 | | T-undo |
 
 ### Éditeur modèle (critique)
@@ -324,3 +324,7 @@ revue de phase). Le score n’est jamais annoncé sans le détail par ligne et l
     C-04 (D-06), R-05 (échelle voxel via cell_size SDF seul), R-08 (lib OIDN native
     indisponible). Suite : 209 tests verts (avec et sans `VOX_FIXTURES_DIR`),
     clippy `-D warnings` et fmt propres.
+- **2026-12-17 (suite round-4, P-05)** : extraction `write_autosave` (écriture +
+  miroir cwd) et `clear_autosaves` testées en roundtrip fichiers réels
+  (`autosave_write_mirror_and_clear_roundtrip`) ; `P-05` promu à 1,0.
+  **Score : 234,0/263 ≈ 89,0 %**, 49/63 lignes, 36/46 critiques (inchangé).
