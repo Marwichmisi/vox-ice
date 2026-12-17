@@ -119,7 +119,7 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | F-03 | Import modèle : `.obj`, `.qb`, `.xraw`, `.png`, Slab6 `.vox` | 5 | 1,0 | | T-import-model |
 | F-04 | Export projet : `obj(+mtl+png), ply/mc, vox` + options (scale/axe/cw/merge/local/sélection) | 5 | 1,0 | | T-export-mesh |
 | F-05 | Export projet : `xraw, slab, qb, iso, 2d, slice, point/pcl, cube` | 5 | 0,5 | | T-export-vol |
-| F-06 | Import/export palette (PNG 256×1, ACT, VOX) + composants (mtl/render/camera/note/arg) | 5 | 0,5 | | T-comp-io |
+| F-06 | Import/export palette (PNG 256×1, ACT, VOX) + composants (mtl/render/camera/note/arg) | 5 | 1,0 | | T-comp-io |
 | F-07 | Import IBL `.hdr` + JPEG image ; réglages `.txt` | 2 | 1,0 | | T-ibl |
 | F-08 | **Format `.ice` propre** : spec versionnée, lecture/écriture, round-trip exact | 5 | 1,0 | | T-ice |
 | F-09 | Fichiers corrompus : refus propre sans crash, document intact | 5 | 1,0 | | T-corrupt |
@@ -345,3 +345,15 @@ revue de phase). Le score n’est jamais annoncé sans le détail par ligne et l
   `M-11` promu. Placement drop au pointeur hover (W-10 reste 0,5 : l’event egui ne
   porte pas de coordonnées de drop natives). **Score : 242,0/263 ≈ 92,0 %**,
   54/63 lignes, 38/46 critiques. Suite : 220 tests verts.
+- **2026-12-17 (round-5, F-06 REA textcomp)** : format de référence récupéré par
+  REA (rapport 13, bundle `rea-textcomp.json` 283 records) et `textcomp` réécrit :
+  blocs `kind : { key = 'value' }` octet-exacts (exemple `_env` du rapport vérifié
+  en test), lexer EPH (commentaires `//`/`/* */`, `#` rejeté, `:`/`=` interchangeables,
+  doublons last-wins, en-tête insensible à la casse à l’import), `%g`/`%f` C,
+  mtl en reset-par-défaut avec omission des valeurs par défaut, render en 15
+  sous-dicts `_type` avec clamps `_bounce`/`_env` documentés, camera par `_id`,
+  note/arg positionnels sans resize. Résidus [U] du rapport assumés et documentés
+  en tête de module : traduction clé rOBJ↔struct render par partition d’ensembles
+  de clés, indexation des paires note, clamps render au-delà de `_bounce`/`_env`.
+  `F-06` promu. **Score : 244,5/263 ≈ 93,0 %**, 55/63 lignes, 39/46 critiques.
+  Suite : 227 tests verts (avec et sans fixtures), clippy/fmt propres.
