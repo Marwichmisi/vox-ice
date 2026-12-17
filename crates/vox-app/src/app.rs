@@ -388,11 +388,9 @@ impl Default for VoxIceApp {
             // Crash recovery (P-05): newest autosave among cwd,
             // workspace and export dirs (write side uses the
             // project folder, which startup cannot know yet).
-            let mut candidates: Vec<PathBuf> = vec![PathBuf::from("autosave.vox")];
-            for dir in [&app.prefs.workspace_dir, &app.prefs.export_dir] {
-                candidates.push(PathBuf::from(dir).join("autosave.vox"));
-            }
-            let newest = candidates.iter().filter(|p| p.exists()).max_by_key(|p| {
+            let candidates =
+                Self::autosave_candidates(&app.prefs.workspace_dir, &app.prefs.export_dir);
+            let newest = project::newest_autosave(&candidates, |p| {
                 p.metadata()
                     .and_then(|m| m.modified())
                     .unwrap_or(std::time::SystemTime::UNIX_EPOCH)

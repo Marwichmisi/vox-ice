@@ -938,3 +938,40 @@ fn task_spin_and_anim_write_frame_files() {
     assert!(dir.join("anim_00.png").is_file(), "anim frame 0 written");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn autosave_candidates_and_newest_recovery() {
+    use super::project::newest_autosave;
+    use std::time::{Duration, UNIX_EPOCH};
+    let cands = VoxIceApp::autosave_candidates("wsdir", "expdir");
+    assert_eq!(cands.len(), 3);
+    assert!(cands[0].ends_with("autosave.vox"));
+    // Nonexistent candidates are skipped entirely.
+    assert!(newest_autosave(&cands, |_| UNIX_EPOCH).is_none());
+    // Real temp files: newest by injected mtime wins; ties keep first.
+    let dir = std::env::temp_dir().join(format!("voxice-autosave-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("ws")).unwrap();
+    std::fs::create_dir_all(dir.join("exp")).unwrap();
+    let a = dir.join("autosave.vox");
+    let b = dir.join("ws").join("autosave.vox");
+    let c = dir.join("exp").join("autosave.vox");
+    for p in [&a, &b, &c] {
+        std::fs::write(p, b"x").unwrap();
+    }
+    let paths = vec![a.clone(), b.clone(), c.clone()];
+    let mtime = |p: &std::path::PathBuf| {
+        UNIX_EPOCH
+            + Duration::from_secs(if p == &b {
+                30
+            } else if p == &c {
+                20
+            } else {
+                10
+            })
+    };
+    assert_eq!(newest_autosave(&paths, mtime), Some(&b));
+    let tie = newest_autosave(&paths, |_| UNIX_EPOCH);
+    assert_eq!(tie, Some(&a), "ties keep the first candidate (cwd)");
+    let _ = std::fs::remove_dir_all(&dir);
+}

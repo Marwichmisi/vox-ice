@@ -3804,7 +3804,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vox-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui",
@@ -3821,7 +3821,7 @@ dependencies = [
 
 [[package]]
 name = "vox-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3834,7 +3834,7 @@ dependencies = [
 
 [[package]]
 name = "vox-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "serde",
@@ -3843,7 +3843,7 @@ dependencies = [
 
 [[package]]
 name = "vox-formats"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "serde",
@@ -3854,7 +3854,7 @@ dependencies = [
 
 [[package]]
 name = "vox-ice"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror 2.0.21",
  "vox-core",
@@ -3863,7 +3863,7 @@ dependencies = [
 
 [[package]]
 name = "vox-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libloading 0.9.1",
  "vox-core",
@@ -3871,7 +3871,7 @@ dependencies = [
 
 [[package]]
 name = "vox-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "vox-core",
 ]

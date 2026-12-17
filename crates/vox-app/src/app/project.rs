@@ -128,6 +128,16 @@ impl VoxIceApp {
         }
     }
 
+    /// Startup recovery probe list (P-05): cwd first, then the
+    /// workspace and export dirs.
+    pub(super) fn autosave_candidates(workspace_dir: &str, export_dir: &str) -> Vec<PathBuf> {
+        vec![
+            PathBuf::from("autosave.vox"),
+            PathBuf::from(workspace_dir).join("autosave.vox"),
+            PathBuf::from(export_dir).join("autosave.vox"),
+        ]
+    }
+
     /// Autosave target: beside the open project, else the cwd.
     /// Recovery at startup probes this location plus the
     /// workspace/export dirs, so paths can never diverge again.
@@ -293,4 +303,22 @@ pub(super) fn sample_screen_pixel(
     let x = ((pos.x * ppp) as i32).clamp(0, w as i32 - 1) as usize;
     let y = ((pos.y * ppp) as i32).clamp(0, h as i32 - 1) as usize;
     img.pixels.get(y * w + x).copied()
+}
+
+/// Newest existing autosave candidate by injected mtime (P-05
+/// startup recovery). Pure helper so tests can fake timestamps;
+/// production passes real filesystem mtimes. Ties keep the first
+/// candidate in list order (cwd wins).
+pub(super) fn newest_autosave(
+    candidates: &[PathBuf],
+    mtime: impl Fn(&PathBuf) -> std::time::SystemTime,
+) -> Option<&PathBuf> {
+    candidates
+        .iter()
+        .filter(|p| p.exists())
+        .fold(None, |best, p| match best {
+            None => Some(p),
+            Some(b) if mtime(p) > mtime(b) => Some(p),
+            other => other,
+        })
 }
