@@ -1,4 +1,3 @@
-
 use super::*;
 
 fn v(x: f32, y: f32, z: f32, col: u8) -> PolyVertex {

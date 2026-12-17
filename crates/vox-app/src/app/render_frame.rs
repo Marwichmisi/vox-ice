@@ -33,6 +33,7 @@ impl VoxIceApp {
             aces: self.pt_aces,
             gamma: self.pt_gamma,
             projection: self.pt_projection,
+            ibl: self.ibl_map.clone(),
             ..Default::default()
         }
     }

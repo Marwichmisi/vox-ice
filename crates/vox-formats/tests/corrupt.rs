@@ -169,3 +169,41 @@ fn parse_slab_any(b: &[u8]) -> Result<(), String> {
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
+
+#[test]
+fn mutated_real_fixtures_never_panic() {
+    // Local proof against the shipped samples when available
+    // (skipped in CI, where the synthetic corpus above applies).
+    let Ok(dir) = std::env::var("VOX_FIXTURES_DIR") else {
+        return;
+    };
+    let mut checked = 0usize;
+    for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("vox") {
+            continue;
+        }
+        let good = std::fs::read(&path).unwrap();
+        for cut in [
+            0usize,
+            17,
+            good.len() / 3,
+            good.len() / 2,
+            good.len().saturating_sub(1),
+        ] {
+            let slice = good[..cut].to_vec();
+            let r = std::panic::catch_unwind(move || vox_formats::parse_vox(&slice));
+            assert!(r.is_ok(), "truncated {} at {cut} panicked", path.display());
+        }
+        let mut mutated = good.clone();
+        let mut i = 0usize;
+        while i < mutated.len() {
+            mutated[i] ^= 0xFF;
+            i += 997;
+        }
+        let r = std::panic::catch_unwind(move || vox_formats::parse_vox(&mutated));
+        assert!(r.is_ok(), "mutated {} panicked", path.display());
+        checked += 1;
+    }
+    assert!(checked > 0, "no fixtures in {dir}");
+}

@@ -119,4 +119,36 @@ mod tests {
         assert!(!denoise_oidn(&mut px, 2, 2, &dir.join("absent.so")));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn identity_plugin_compiled_from_testdata_denoises() {
+        // Compile the committed identity plugin (testdata/fake_oidn.c)
+        // when a C compiler is available; otherwise skip.
+        let cc_ok = std::process::Command::new("cc")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !cc_ok {
+            eprintln!("cc unavailable — skipping OIDN plugin compile test");
+            return;
+        }
+        let src = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/fake_oidn.c");
+        let dir = std::env::temp_dir().join("vox-ice-oidn-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let so = dir.join("intel_oidn.so");
+        let status = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC", "-o"])
+            .arg(&so)
+            .arg(src)
+            .status()
+            .expect("cc spawn");
+        assert!(status.success(), "cc failed to build identity plugin");
+        let mut hdr: Vec<[f32; 4]> = (0..4).map(|i| [i as f32, 0.5, 0.25, 1.0]).collect();
+        let before = hdr.clone();
+        assert!(denoise_oidn(&mut hdr, 2, 2, &so));
+        assert_eq!(hdr, before, "identity plugin leaves samples unchanged");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

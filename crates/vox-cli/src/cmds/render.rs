@@ -41,6 +41,11 @@ pub(super) struct RenderPtArgs {
     pub(super) gamma: f32,
     pub(super) focus: Option<f32>,
     pub(super) clamp: f32,
+    pub(super) sun_color: Option<String>,
+    pub(super) sky_top: Option<String>,
+    pub(super) sky_bottom: Option<String>,
+    pub(super) horizon: f32,
+    pub(super) horizon_color: Option<String>,
     pub(super) denoise_plugin: Option<String>,
 }
 
@@ -90,6 +95,11 @@ pub(super) fn cmd_render_pt(args: RenderPtArgs) -> Result<()> {
         gamma,
         focus,
         clamp,
+        sun_color,
+        sky_top,
+        sky_bottom,
+        horizon,
+        horizon_color,
         denoise_plugin,
     } = args;
     let size = cap_photo(size);
@@ -151,6 +161,11 @@ pub(super) fn cmd_render_pt(args: RenderPtArgs) -> Result<()> {
         gamma,
         clamp,
         focus_distance: focus,
+        sun_color: parse_rgb(&sun_color, [1.2, 1.05, 0.85])?,
+        sky_top: parse_rgb(&sky_top, [0.35, 0.55, 0.85])?,
+        sky_bottom: parse_rgb(&sky_bottom, [0.75, 0.78, 0.80])?,
+        horizon,
+        horizon_color: parse_rgb(&horizon_color, [0.85, 0.82, 0.75])?,
         ..Default::default()
     };
     let frame = if let Some(plugin) = &denoise_plugin {
@@ -249,4 +264,17 @@ mod tests {
         assert_eq!(cap_photo(20000), 12000);
         assert_eq!(cap_photo(0), 1);
     }
+}
+
+fn parse_rgb(s: &Option<String>, default: [f32; 3]) -> Result<[f32; 3]> {
+    let Some(s) = s else { return Ok(default) };
+    let parts: Vec<f32> = s
+        .split(',')
+        .map(|p| p.trim().parse::<f32>())
+        .collect::<std::result::Result<_, _>>()
+        .with_context(|| format!("invalid RGB triple '{s}' (expected e.g. 1.2,1.05,0.85)"))?;
+    if parts.len() != 3 {
+        anyhow::bail!("invalid RGB triple '{s}' (expected exactly 3 values)");
+    }
+    Ok([parts[0], parts[1], parts[2]])
 }

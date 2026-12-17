@@ -221,6 +221,21 @@ enum Cmd {
         /// Linear luminance clamp (0 = off).
         #[arg(long, default_value_t = 0.0)]
         clamp: f32,
+        /// Sun color as "r,g,b" linear floats.
+        #[arg(long)]
+        sun_color: Option<String>,
+        /// Sky gradient top color as "r,g,b".
+        #[arg(long)]
+        sky_top: Option<String>,
+        /// Sky gradient bottom color as "r,g,b".
+        #[arg(long)]
+        sky_bottom: Option<String>,
+        /// Horizon band center (dir.z fraction -1..1).
+        #[arg(long, default_value_t = 0.0)]
+        horizon: f32,
+        /// Horizon band color as "r,g,b".
+        #[arg(long)]
+        horizon_color: Option<String>,
         /// OIDN plugin name/path (e.g. intel_oidn) run after HDR
         /// accumulation; falls back to the bilateral approximation.
         #[arg(long)]

@@ -38,7 +38,7 @@ impl VoxIceApp {
                 RenderShape::Clay,
                 tr_key(&self.dict, "Clay"),
             );
-            ui.add(egui::Slider::new(&mut self.render_size, 64..=1024).text("Size"));
+            ui.add(egui::Slider::new(&mut self.render_size, 64..=8192).text("Size"));
             // The `render_buffer` preference caps every
             // render/snap size produced from this tab.
             self.render_size = self.render_size.min(self.prefs.render_buffer.max(64));
@@ -150,6 +150,43 @@ impl VoxIceApp {
                     vox_render::SkyMode::Atmosphere,
                     tr_key(&self.dict, "Atmosphere"),
                 );
+            });
+            ui.horizontal(|ui| {
+                ui.label("IBL:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ibl_path)
+                        .desired_width(160.0)
+                        .hint_text("environment .hdr"),
+                );
+                if ui.button("Load IBL").clicked() {
+                    let path = std::path::PathBuf::from(&self.ibl_path);
+                    match std::fs::read(&path) {
+                        Ok(bytes) => match vox_formats::hdr::parse_hdr(&bytes) {
+                            Ok(img) => {
+                                self.ibl_map = Some(vox_render::IblMap {
+                                    width: img.width,
+                                    height: img.height,
+                                    pixels: img.pixels,
+                                });
+                                self.pt_accum = None;
+                                self.pt_passes = 0;
+                                self.render_tex = None;
+                                self.status = format!("IBL loaded ({}x{})", img.width, img.height);
+                            }
+                            Err(e) => self.status = format!("IBL parse failed: {e}"),
+                        },
+                        Err(e) => self.status = format!("IBL read failed: {e}"),
+                    }
+                }
+                if self.ibl_map.is_some() {
+                    ui.label("active");
+                    if ui.button("Unload").clicked() {
+                        self.ibl_map = None;
+                        self.pt_accum = None;
+                        self.pt_passes = 0;
+                        self.render_tex = None;
+                    }
+                }
             });
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.pt_grid, tr_key(&self.dict, "Grid"));

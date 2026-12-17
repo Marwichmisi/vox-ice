@@ -75,4 +75,30 @@ mod tests {
         let img = DynamicImage::ImageRgba8(image::RgbaImage::new(4, 4));
         assert!(parse_palette_image(&img).is_err());
     }
+
+    #[test]
+    fn shipped_bundle_palettes_parse_when_present() {
+        // Local proof against the reference bundle's pal0-3.png
+        // (VOX_FIXTURES_DIR/../palette); skipped when unavailable.
+        let Ok(dir) = std::env::var("VOX_FIXTURES_DIR") else {
+            return;
+        };
+        let pal_dir = std::path::Path::new(&dir)
+            .parent()
+            .map(|p| p.join("palette"));
+        let Some(pal_dir) = pal_dir else { return };
+        let mut checked = 0usize;
+        for i in 0..4 {
+            let path = pal_dir.join(format!("pal{i}.png"));
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let pal =
+                parse_palette_png(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            // Shipped palettes are fully populated 256-entry ramps.
+            assert!(pal.entries().iter().take(16).any(|c| c.a == 255));
+            checked += 1;
+        }
+        assert!(checked > 0, "no pal*.png in {}", pal_dir.display());
+    }
 }

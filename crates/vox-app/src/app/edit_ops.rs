@@ -132,6 +132,7 @@ impl VoxIceApp {
         {
             self.rough_v = m.get("_rough").and_then(|s| s.parse().ok()).unwrap_or(0.1);
             self.ior_v = m.get("_ior").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            self.ri_v = m.get("_ri").and_then(|s| s.parse().ok()).unwrap_or(0.0);
             self.density_v = m
                 .get("_density")
                 .and_then(|s| s.parse().ok())
@@ -187,6 +188,9 @@ impl VoxIceApp {
         }
         if self.ior_v > 0.0 || self.mat_type == "_glass" {
             set(&mut props, "_ior", format!("{}", self.ior_v));
+        }
+        if self.ri_v > 0.0 {
+            set(&mut props, "_ri", format!("{}", self.ri_v));
         }
         if self.mat_type == "_media" {
             set(&mut props, "_density", format!("{}", self.density_v));

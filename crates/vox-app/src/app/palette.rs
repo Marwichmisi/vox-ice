@@ -132,7 +132,22 @@ impl VoxIceApp {
         ui.horizontal_wrapped(|ui| {
             for i in 0..4 {
                 if ui.button(format!("Pal{i}")).clicked() {
-                    let pal = vox_core::palette::generated_palettes()[i].clone();
+                    // Prefer a shipped palette PNG (reference
+                    // `$/palette/pal{i}.png`); fall back to the
+                    // generated starter palette.
+                    let ws = std::path::PathBuf::from(&self.prefs.workspace_dir);
+                    let candidates = [
+                        ws.join("../palette").join(format!("pal{i}.png")),
+                        ws.join("palette").join(format!("pal{i}.png")),
+                        std::path::PathBuf::from("palette").join(format!("pal{i}.png")),
+                    ];
+                    let loaded = candidates.iter().find_map(|path| {
+                        std::fs::read(path).ok().and_then(|bytes| {
+                            vox_formats::palette_png::parse_palette_png(&bytes).ok()
+                        })
+                    });
+                    let pal = loaded
+                        .unwrap_or_else(|| vox_core::palette::generated_palettes()[i].clone());
                     let entries: Vec<[u8; 4]> =
                         pal.entries().iter().map(|c| [c.r, c.g, c.b, c.a]).collect();
                     self.apply_palette_entries(entries, &format!("Palette {i}"));
@@ -383,6 +398,7 @@ impl VoxIceApp {
         ui.add(egui::Slider::new(&mut self.metal_v, 0.0..=1.0).text("Metallic"));
         ui.add(egui::Slider::new(&mut self.emit_v, 0.0..=10.0).text("Emit"));
         ui.add(egui::Slider::new(&mut self.ior_v, 0.0..=2.5).text("IOR (_ior)"));
+        ui.add(egui::Slider::new(&mut self.ri_v, 0.0..=2.5).text("RI (_ri legacy)"));
         if self.mat_type == "_media" {
             ui.add(egui::Slider::new(&mut self.density_v, 0.0..=1.0).text("Media density"));
         }

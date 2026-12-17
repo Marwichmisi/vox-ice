@@ -185,6 +185,11 @@ pub(super) fn run(cmd: Cmd) -> Result<()> {
             gamma,
             focus,
             clamp,
+            sun_color,
+            sky_top,
+            sky_bottom,
+            horizon,
+            horizon_color,
             denoise_plugin,
         } => render::cmd_render_pt(render::RenderPtArgs {
             input,
@@ -219,6 +224,11 @@ pub(super) fn run(cmd: Cmd) -> Result<()> {
             gamma,
             focus,
             clamp,
+            sun_color,
+            sky_top,
+            sky_bottom,
+            horizon,
+            horizon_color,
             denoise_plugin,
         }),
         Cmd::RenderPreview {

@@ -150,7 +150,7 @@ pub fn render_sdf(
     let right = norm(cross(forward, up_world));
     let up = cross(right, forward);
     let aspect = width as f32 / height.max(1) as f32;
-    let tan_half = (cam.fov_degrees.to_radians() / 2.0).tan();
+    let tan_half = (cam.fov_degrees.clamp(1.0, 359.0).to_radians() / 2.0).tan();
     let light = norm(opts.light_dir);
     let size = model.size();
     let diag =

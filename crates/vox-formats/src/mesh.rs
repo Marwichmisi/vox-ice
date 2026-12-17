@@ -137,28 +137,19 @@ pub fn selection_model(
 /// Export the whole document (all models at their own origin) as OBJ.
 /// Returns (obj_text, mtl_text); the palette PNG comes from
 /// [`crate::palette_png::palette_to_png`].
-pub fn export_obj(doc: &Document, name: &str, opts: &MeshOptions) -> (String, String) {
-    let mut obj = String::from("# Vox Ice OBJ export (MagicaVoxel-compatible conventions)\n");
-    obj.push_str(&format!("mtllib {name}.mtl\n"));
-    let mut mtl = String::from("# Vox Ice palette material\nnewmtl palette\nKa 1.000 1.000 1.000\nKd 1.000 1.000 1.000\nKs 0.000 0.000 0.000\n");
-    mtl.push_str(&format!("map_Kd {name}.png\n"));
-    // Palette UVs: one texcoord per palette index 1..=255 on the 256x1 line.
-    for idx in 1..=255u16 {
-        let u = (idx as f32 - 0.5) / 256.0;
-        obj.push_str(&format!("vt {u:.6} 0.500000\n"));
-    }
+struct SceneItem<'a> {
+    model: &'a Model,
+    rot: [[i32; 3]; 3],
+    trans: [i32; 3],
+    label: String,
+}
 
+fn scene_items<'a>(doc: &'a Document, opts: &MeshOptions, name: &str) -> Vec<SceneItem<'a>> {
     // Object list: (model, rotation, translation, object name).
     // Scene-aware when a scene graph is present (world positions,
     // per-object `o` lines), like the reference exporter.
-    struct ObjItem<'a> {
-        model: &'a Model,
-        rot: [[i32; 3]; 3],
-        trans: [i32; 3],
-        label: String,
-    }
     let graph = vox_core::scene::parse_scene(&doc.raw_chunks).ok();
-    let mut items: Vec<ObjItem> = Vec::new();
+    let mut items: Vec<SceneItem> = Vec::new();
     let identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
     if let Some(g) = &graph {
         if !g.nodes.is_empty() && !opts.local_space {
@@ -208,7 +199,7 @@ pub fn export_obj(doc: &Document, name: &str, opts: &MeshOptions) -> (String, St
                     } else {
                         label
                     };
-                    items.push(ObjItem {
+                    items.push(SceneItem {
                         model,
                         rot,
                         trans,
@@ -220,7 +211,7 @@ pub fn export_obj(doc: &Document, name: &str, opts: &MeshOptions) -> (String, St
     }
     if items.is_empty() {
         for (i, m) in doc.models.iter().enumerate() {
-            items.push(ObjItem {
+            items.push(SceneItem {
                 model: m,
                 rot: identity,
                 trans: [0; 3],
@@ -229,6 +220,21 @@ pub fn export_obj(doc: &Document, name: &str, opts: &MeshOptions) -> (String, St
         }
     }
 
+    items
+}
+
+pub fn export_obj(doc: &Document, name: &str, opts: &MeshOptions) -> (String, String) {
+    let mut obj = String::from("# Vox Ice OBJ export (MagicaVoxel-compatible conventions)\n");
+    obj.push_str(&format!("mtllib {name}.mtl\n"));
+    let mut mtl = String::from("# Vox Ice palette material\nnewmtl palette\nKa 1.000 1.000 1.000\nKd 1.000 1.000 1.000\nKs 0.000 0.000 0.000\n");
+    mtl.push_str(&format!("map_Kd {name}.png\n"));
+    // Palette UVs: one texcoord per palette index 1..=255 on the 256x1 line.
+    for idx in 1..=255u16 {
+        let u = (idx as f32 - 0.5) / 256.0;
+        obj.push_str(&format!("vt {u:.6} 0.500000\n"));
+    }
+
+    let items = scene_items(doc, opts, name);
     let mut verts: HashMap<[i32; 3], usize> = HashMap::new();
     let mut normals: HashMap<[i32; 3], usize> = HashMap::new();
     let mut normal_lines: Vec<String> = Vec::new();
@@ -320,8 +326,8 @@ pub fn export_ply(doc: &Document, opts: &MeshOptions) -> String {
     let mut verts: HashMap<([i32; 3], u8), usize> = HashMap::new();
     let mut faces: Vec<([usize; 4], u8)> = Vec::new();
     let mut vert_lines: Vec<String> = Vec::new();
-    for model in &doc.models {
-        let quads = collect_quads(model);
+    for item in scene_items(doc, opts, "model") {
+        let quads = collect_quads(item.model);
         let quads = if opts.merge_faces {
             merge_quads(quads)
         } else {
@@ -331,7 +337,21 @@ pub fn export_ply(doc: &Document, opts: &MeshOptions) -> String {
             maybe_flip(&mut q.corners, opts.eff_flip());
             let mut ids = [0usize; 4];
             for (i, corner) in q.corners.iter().enumerate() {
-                let key = (opts.eff_axis().apply_i32(*corner), q.index);
+                let world = [
+                    item.rot[0][0] * corner[0]
+                        + item.rot[0][1] * corner[1]
+                        + item.rot[0][2] * corner[2]
+                        + item.trans[0],
+                    item.rot[1][0] * corner[0]
+                        + item.rot[1][1] * corner[1]
+                        + item.rot[1][2] * corner[2]
+                        + item.trans[1],
+                    item.rot[2][0] * corner[0]
+                        + item.rot[2][1] * corner[1]
+                        + item.rot[2][2] * corner[2]
+                        + item.trans[2],
+                ];
+                let key = (opts.eff_axis().apply_i32(world), q.index);
                 let id = *verts.entry(key).or_insert_with(|| {
                     let c = doc.palette.get(q.index);
                     let (x, y, z) = fmt_coord(key.0, false, opts.scale);

@@ -236,7 +236,7 @@ pub(super) fn trace_path(
         let kind = mat.and_then(|m| m.kind()).unwrap_or("_diffuse");
         let n = hit.normal;
         match kind {
-            "_metal" | "_glass" => {
+            "_metal" | "_glass" | "_plastic" => {
                 if spec_left == 0 {
                     break;
                 }
@@ -307,8 +307,14 @@ pub(super) fn trace_path(
                 }
                 let _ = &mut hit;
             }
-            "_metal" => {
-                let rough = mat.map(|m| mat_float(m, "_rough", 0.1)).unwrap_or(0.1);
+            "_metal" | "_plastic" => {
+                // _plastic: glossy coated diffuse (REA unified
+                // materials) — GGX lobe with a rougher default and
+                // a slight diffuse tint retention.
+                let rough_default = if kind == "_plastic" { 0.35 } else { 0.1 };
+                let rough = mat
+                    .map(|m| mat_float(m, "_rough", rough_default))
+                    .unwrap_or(rough_default);
                 let reflected = reflect(dir, n);
                 // GGX importance sampling (MIS-style gloss): the sun is
                 // a delta light evaluated on the first diffuse hit, so
@@ -332,7 +338,12 @@ pub(super) fn trace_path(
                 } else {
                     (dot(d, n) / std::f32::consts::PI).max(0.0)
                 };
-                throughput = mul3(throughput, albedo);
+                let tint = if kind == "_plastic" {
+                    mul3(albedo, [0.9, 0.9, 0.9])
+                } else {
+                    albedo
+                };
+                throughput = mul3(throughput, tint);
                 origin = add(point, scale(n, 0.001));
                 dir = d;
             }

@@ -450,3 +450,87 @@ fn tr_key_translates_and_falls_back() {
     let shipped = prefs::load_dict(path);
     assert!(shipped.values().all(|v| !v.is_empty()));
 }
+
+#[test]
+fn gradient_over_range_interpolates_endpoints() {
+    let mut app = VoxIceApp::default();
+    app.doc.palette.set(2, Rgba::new(0, 0, 0, 255));
+    app.doc.palette.set(4, Rgba::new(100, 200, 40, 255));
+    app.palette_range = Some((2, 4));
+    app.gradient_over_range();
+    assert_eq!(app.doc.palette.get(2), Rgba::new(0, 0, 0, 255));
+    assert_eq!(app.doc.palette.get(3), Rgba::new(50, 100, 20, 255));
+    assert_eq!(app.doc.palette.get(4), Rgba::new(100, 200, 40, 255));
+}
+
+#[test]
+fn console_pal_mask_and_sort() {
+    let mut app = VoxIceApp::default();
+    app.apply_edit(0, vec![edit(0, 0, 0, 3)]);
+    app.doc.palette.set(5, Rgba::new(9, 9, 9, 255));
+    app.exec_console("pal mask");
+    assert_eq!(app.doc.palette.get(5).r, 0, "unused entry masked");
+    assert_eq!(app.doc.palette.get(3).r, 240, "used entry kept (r of idx3)");
+    app.exec_console("pal sort");
+    assert!(
+        app.doc
+            .palette
+            .entries()
+            .iter()
+            .any(|c| *c == Rgba::new(240, 203, 105, 255)),
+        "sort keeps used colors present somewhere"
+    );
+}
+
+#[test]
+fn olevel_enter_leave_and_ground() {
+    // pack_animation(1): root T0 -> G1 -> leaf T2 -> shape S3.
+    let mut app = VoxIceApp::default();
+    app.doc.models = vec![Model::new([2, 2, 2]).unwrap()];
+    let mut g = vox_core::world::pack_animation(1, [0, 0, 7]);
+    app.doc.raw_chunks = vox_core::world::with_scene_chunks(vec![], &g);
+    let _ = &mut g;
+    app.selected_node = Some(2);
+    app.olevel_enter();
+    assert_eq!(app.entered_group, Some(1));
+    app.olevel_leave();
+    assert_eq!(app.entered_group, None);
+    // Ground: lift then ground-snap back to z=0 (model z-size 2).
+    app.apply_scene_op("lift", |gr| {
+        vox_core::world::move_transform(gr, 2, [0, 0, 5])
+    });
+    app.world_ground_selected();
+    let g2 = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    match g2.node(2) {
+        Some(vox_core::scene::Node::Transform { frames, .. }) => {
+            assert_eq!(frames[0].translation[2], 0, "grounded at z=0");
+        }
+        _ => panic!("leaf must be transform"),
+    }
+}
+
+#[test]
+fn world_ref_paste_shares_model_and_cut_removes() {
+    let (mut app, t1, _t2) = two_object_app();
+    app.world_copy_object(false);
+    let clip = app.obj_clipboard.as_ref().unwrap();
+    assert!(!clip.deep);
+    let models_before = app.doc.models.len();
+    app.world_paste_object();
+    assert_eq!(
+        app.doc.models.len(),
+        models_before,
+        "reference paste shares the model"
+    );
+    // Cut (reference semantics): clipboard holds a ref copy, node gone.
+    app.selected_node = Some(t1);
+    let nodes_before = vox_core::scene::parse_scene(&app.doc.raw_chunks)
+        .map(|g| g.nodes.len())
+        .unwrap_or(0);
+    app.world_cut_object();
+    assert!(app.obj_clipboard.as_ref().map(|c| !c.deep).unwrap_or(false));
+    let nodes_after = vox_core::scene::parse_scene(&app.doc.raw_chunks)
+        .map(|g| g.nodes.len())
+        .unwrap_or(0);
+    assert_eq!(nodes_after, nodes_before - 2, "transform+shape removed");
+}

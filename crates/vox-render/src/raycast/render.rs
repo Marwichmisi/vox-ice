@@ -28,7 +28,7 @@ pub fn render_model(
     } else {
         width as f32 / height as f32
     };
-    let tan_half = (cam.fov_degrees.to_radians() / 2.0).tan();
+    let tan_half = (cam.fov_degrees.clamp(1.0, 359.0).to_radians() / 2.0).tan();
     let light = norm(opts.light_dir);
 
     let mut rgba = vec![0u8; (width * height * 4) as usize];

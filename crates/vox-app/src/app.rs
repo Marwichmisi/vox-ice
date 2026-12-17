@@ -168,6 +168,7 @@ pub struct VoxIceApp {
     emit_v: f32,
     mat_type: String,
     ior_v: f32,
+    ri_v: f32,
     density_v: f32,
     palette_range: Option<(u8, u8)>,
     notes_buf: Vec<String>,
@@ -191,6 +192,8 @@ pub struct VoxIceApp {
     pt_projection: vox_render::ProjMode,
     oidn_auto: bool,
     pt_auto_done: bool,
+    ibl_path: String,
+    ibl_map: Option<vox_render::IblMap>,
     last_saved_revision: u64,
     last_autosave: Option<std::time::Instant>,
 }
@@ -319,6 +322,7 @@ impl Default for VoxIceApp {
             emit_v: 0.0,
             mat_type: String::new(),
             ior_v: 0.0,
+            ri_v: 0.0,
             density_v: 0.0,
             palette_range: None,
             notes_buf: vec![String::new(); 32],
@@ -342,6 +346,8 @@ impl Default for VoxIceApp {
             pt_projection: vox_render::ProjMode::Perspective,
             oidn_auto: false,
             pt_auto_done: false,
+            ibl_path: String::new(),
+            ibl_map: None,
             last_saved_revision: 0,
             last_autosave: None,
         };
