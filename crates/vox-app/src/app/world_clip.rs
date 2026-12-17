@@ -4,42 +4,53 @@
 use super::*;
 
 impl VoxIceApp {
-    /// Copy the selected leaf objects (`ocopy` deep / `ocopy ref`):
-    /// the primary selection plus every multi-selected leaf object.
+    /// Copy objects (`ocopy` deep / `ocopy ref`), REA-faithful
+    /// (report 15): payload = selected children **of the group
+    /// ancestor of the last snapshot element**, in group order;
+    /// clones are premultiplied by the fold context over the whole
+    /// selection snapshot (all frames). No group ancestor => copy
+    /// fails and the clipboard is left untouched.
     pub(super) fn world_copy_object(&mut self, deep: bool) {
-        let mut targets: Vec<i32> = Vec::new();
+        let mut snapshot: Vec<i32> = Vec::new();
         if let Some(id) = self.selected_node {
-            targets.push(id);
+            snapshot.push(id);
         }
         for id in &self.multi_sel {
-            if !targets.contains(id) {
-                targets.push(*id);
+            if !snapshot.contains(id) {
+                snapshot.push(*id);
             }
         }
-        if targets.is_empty() {
+        if snapshot.is_empty() {
             self.status = "copy object: select an object first".into();
             return;
         }
         let Ok(g) = vox_core::scene::parse_scene(&self.doc.raw_chunks) else {
             return;
         };
-        // REA copy capture (report 12 §2.2): the payload is the
-        // SELECTED CHILDREN of the primary selection's group
-        // ancestor — selections outside that group are not captured.
-        // Root-level selections (no group ancestor) keep capturing
-        // the selected leaves (documented divergence D-08: the
-        // reference fails the copy there instead of falling back).
-        if let Some(primary) = self.selected_node {
-            let in_group = |pid: i32| -> Option<i32> {
-                let p = super::world_ops::parent_of(&g, pid)?;
-                matches!(g.node(p), Some(vox_core::scene::Node::Group { .. })).then_some(p)
-            };
-            if let Some(group) = in_group(primary) {
-                targets.retain(|id| in_group(*id) == Some(group));
-            }
+        let Some(anchor) = snapshot.last().copied() else {
+            return;
+        };
+        let Some(group) = group_ancestor(&g, anchor) else {
+            self.status = "copy object: selection has no group ancestor".into();
+            return;
+        };
+        let selected: std::collections::HashSet<i32> = snapshot.iter().copied().collect();
+        let payload: Vec<i32> = match g.node(group) {
+            Some(vox_core::scene::Node::Group { children, .. }) => children
+                .iter()
+                .copied()
+                .filter(|id| selected.contains(id))
+                .filter(|id| matches!(g.node(*id), Some(vox_core::scene::Node::Transform { .. })))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if payload.is_empty() {
+            self.status = "copy object: selection has no leaf objects".into();
+            return;
         }
+        let ctx = context_of(&g, &snapshot);
         let mut clips: Vec<ObjClipboard> = Vec::new();
-        for id in targets {
+        for id in payload {
             let Some(vox_core::scene::Node::Transform { child_id, .. }) = g.node(id).cloned()
             else {
                 continue;
@@ -56,22 +67,13 @@ impl VoxIceApp {
             let Some(model) = self.doc.models.get(src_model_id as usize).cloned() else {
                 continue;
             };
-            let parent_group = g.nodes.iter().find_map(|n| {
-                if let vox_core::scene::Node::Group {
-                    id: gid, children, ..
-                } = n
-                {
-                    children.contains(&id).then_some(*gid)
-                } else {
-                    None
-                }
-            });
+            let mut transform = g.node(id).unwrap().clone();
+            premultiply_frames(&mut transform, ctx);
             clips.push(ObjClipboard {
-                transform: g.node(id).unwrap().clone(),
+                transform,
                 shape,
                 model,
                 src_model_id,
-                parent_group,
                 deep,
             });
         }
@@ -88,17 +90,61 @@ impl VoxIceApp {
         };
     }
 
-    /// Paste the copied objects (`opaste`): deep pastes clone each
-    /// model, reference pastes share the source models.
+    /// Paste objects (`opaste`), REA-faithful (report 15 §3):
+    /// destination = group ancestor of the last before-selected
+    /// node; payload rebased by inverse(before-context) (all
+    /// frames), prepended to that group's children. Empty
+    /// selection or no group ancestor => silent no-op (no models
+    /// cloned either). Deep pastes clone each model, reference
+    /// pastes share the source models.
     pub(super) fn world_paste_object(&mut self) {
         if self.obj_clipboards.is_empty() {
             self.status = "paste object: clipboard empty".into();
             return;
         }
-        let clips = self.obj_clipboards.clone();
+        let Ok(g) = vox_core::scene::parse_scene(&self.doc.raw_chunks) else {
+            return;
+        };
+        let mut before: Vec<i32> = Vec::new();
+        if let Some(id) = self.selected_node {
+            before.push(id);
+        }
+        for id in &self.multi_sel {
+            if !before.contains(id) {
+                before.push(*id);
+            }
+        }
+        let Some(anchor) = before.last().copied() else {
+            self.status = "paste object: nothing selected".into();
+            return;
+        };
+        let Some(dest_group) = group_ancestor(&g, anchor) else {
+            self.status = "paste object: selection has no group ancestor".into();
+            return;
+        };
+        // Pre-filter (report 15 §3.2): height cap 16-|before| (leaf
+        // payloads have height 1), cap 100000-|dest children|.
+        let room = 16i32 - before.len() as i32;
+        let dest_children = match g.node(dest_group) {
+            Some(vox_core::scene::Node::Group { children, .. }) => children.len(),
+            _ => 0,
+        };
+        let cap = 100000usize.saturating_sub(dest_children);
+        let kept: Vec<ObjClipboard> = self
+            .obj_clipboards
+            .iter()
+            .filter(|_| room >= 1)
+            .take(cap)
+            .cloned()
+            .collect();
+        if kept.is_empty() {
+            self.status = "paste object: payload filtered out".into();
+            return;
+        }
+        let inv_ctx = inverse_rt(context_of(&g, &before));
         // Resolve target model ids first (deep clones append models).
         let mut plan: Vec<(ObjClipboard, i32)> = Vec::new();
-        for clip in &clips {
+        for clip in &kept {
             let new_mid = if clip.deep {
                 let size = clip.model.size();
                 let voxels: Vec<VoxelEdit> = clip
@@ -150,6 +196,7 @@ impl VoxIceApp {
                     *t = tid;
                     *child_id = sid;
                 }
+                premultiply_frames(&mut transform, inv_ctx);
                 let mut shape = clip.shape.clone();
                 if let vox_core::scene::Node::Shape { id: s, models, .. } = &mut shape {
                     *s = sid;
@@ -159,14 +206,15 @@ impl VoxIceApp {
                 }
                 g.nodes.push(shape);
                 g.nodes.push(transform);
-                if let Some(pg) = clip.parent_group {
-                    if let Some(vox_core::scene::Node::Group { children, .. }) =
-                        g.nodes.iter_mut().find(|n| n.id() == pg)
-                    {
-                        children.push(tid);
-                    }
-                }
                 new_tids.push(tid);
+            }
+            // Prepend to the destination group's children, order kept.
+            if let Some(vox_core::scene::Node::Group { children, .. }) =
+                g.nodes.iter_mut().find(|n| n.id() == dest_group)
+            {
+                let existing: Vec<i32> = std::mem::take(children);
+                children.extend(new_tids.iter().copied());
+                children.extend(existing);
             }
             true
         });
@@ -529,6 +577,105 @@ impl VoxIceApp {
         if let Some(nt) = new_tid {
             self.selected_node = Some(nt);
             self.status = format!("boolean {op:?}: new object {nt} (model {new_mid})");
+        }
+    }
+}
+
+/// First `Node::Group` ancestor of `anchor` (walk `parent_of`),
+/// per reference copy/paste anchoring (report 15 §3-4).
+fn group_ancestor(g: &vox_core::scene::SceneGraph, anchor: i32) -> Option<i32> {
+    let mut cur = anchor;
+    for _ in 0..4096 {
+        let parent = super::world_ops::parent_of(g, cur)?;
+        if matches!(g.node(parent), Some(vox_core::scene::Node::Group { .. })) {
+            return Some(parent);
+        }
+        if parent == cur {
+            return None;
+        }
+        cur = parent;
+    }
+    None
+}
+
+type Rt = ([[i32; 3]; 3], [i32; 3]);
+
+/// `outer ∘ inner` for packed signed-permutation transforms:
+/// `R = R_outer·R_inner`, `t = t_outer + R_outer·t_inner`.
+fn compose_rt(outer: Rt, inner: Rt) -> Rt {
+    let rot = vox_core::world::matmul(&outer.0, &inner.0);
+    let t = [
+        outer.1[0]
+            + outer.0[0][0] * inner.1[0]
+            + outer.0[0][1] * inner.1[1]
+            + outer.0[0][2] * inner.1[2],
+        outer.1[1]
+            + outer.0[1][0] * inner.1[0]
+            + outer.0[1][1] * inner.1[1]
+            + outer.0[1][2] * inner.1[2],
+        outer.1[2]
+            + outer.0[2][0] * inner.1[0]
+            + outer.0[2][1] * inner.1[1]
+            + outer.0[2][2] * inner.1[2],
+    ];
+    (rot, t)
+}
+
+/// Left fold `ctx ← ctx ∘ elem_i` over the snapshot's own frame-0
+/// transforms (reference `FUN_14005f500`, report 15 §1.2).
+/// Non-Transform elements contribute identity (reference reads
+/// Xform layout blindly; our selections are transforms).
+fn context_of(g: &vox_core::scene::SceneGraph, snapshot: &[i32]) -> Rt {
+    let mut acc: Rt = ([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0, 0, 0]);
+    for &id in snapshot {
+        if let Some(vox_core::scene::Node::Transform { frames, .. }) = g.node(id) {
+            if let Some(f) = frames.first() {
+                let elem: Rt = (f.rotation, f.translation);
+                acc = compose_rt(acc, elem);
+            }
+        }
+    }
+    acc
+}
+
+/// Rigid inverse: transpose rotation, `-Rᵀ·t` translation.
+fn inverse_rt((m, t): Rt) -> Rt {
+    let mt = [
+        [m[0][0], m[1][0], m[2][0]],
+        [m[0][1], m[1][1], m[2][1]],
+        [m[0][2], m[1][2], m[2][2]],
+    ];
+    let tinv = [
+        -(mt[0][0] * t[0] + mt[0][1] * t[1] + mt[0][2] * t[2]),
+        -(mt[1][0] * t[0] + mt[1][1] * t[1] + mt[1][2] * t[2]),
+        -(mt[2][0] * t[0] + mt[2][1] * t[1] + mt[2][2] * t[2]),
+    ];
+    (mt, tinv)
+}
+
+/// Premultiply every frame of a Transform node by `ctx`
+/// (reference `FUN_14005cb80`): identity context is a literal
+/// no-op (no writes, no dirty marking). Frame `_t`/`_r` attrs
+/// are resynced exactly like `set_transform_frame0`.
+fn premultiply_frames(node: &mut vox_core::scene::Node, ctx: Rt) {
+    let identity: Rt = ([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0, 0, 0]);
+    if ctx == identity {
+        return;
+    }
+    if let vox_core::scene::Node::Transform { frames, .. } = node {
+        for f in frames.iter_mut() {
+            let (rot, trans) = compose_rt(ctx, (f.rotation, f.translation));
+            f.rotation = rot;
+            f.translation = trans;
+            f.attrs.retain(|(k, _)| k != "_t" && k != "_r");
+            f.attrs.push((
+                "_t".into(),
+                format!("{} {} {}", trans[0], trans[1], trans[2]),
+            ));
+            f.rotation_code = vox_core::scene::encode_rotation(&rot);
+            if let Some(code) = f.rotation_code {
+                f.attrs.push(("_r".into(), code.to_string()));
+            }
         }
     }
 }

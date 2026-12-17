@@ -67,8 +67,6 @@ pub(super) struct ObjClipboard {
     pub(super) model: Model,
     /// Source model index (used for reference paste).
     pub(super) src_model_id: i32,
-    /// Parent group id at copy time, if any.
-    pub(super) parent_group: Option<i32>,
     /// true = paste gets a fresh model copy, false = shared reference.
     pub(super) deep: bool,
 }

@@ -49,7 +49,7 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 ### Éditeur monde (critique)
 | ID | Fonctionnalité | Poids | Statut | Test cible |
 |---|---|---|---|
-| W-01 | Objets : new/delete/copy/cut/paste, référence (Ctrl+Shift+C) ↔ duplicata (Ctrl+T) | 5 | 0,5 | | T-world-obj |
+| W-01 | Objets : new/delete/copy/cut/paste, référence (Ctrl+Shift+C) ↔ duplicata (Ctrl+T) | 5 | 1,0 | | T-world-obj |
 | W-02 | Groupes : group/ungroup, enter/leave (Tab/Shift+Tab, double-clic) | 5 | 1,0 | | T-world-group |
 | W-03 | Déplacer/ranger : flèches/PgUpPgDn, G au sol, numérique −5000..5000, align min/center/max | 5 | 1,0 | | T-world-move |
 | W-04 | Rotation 90° X/Y/Z, flip XYZ, reset rotation, copier/coller transforms | 5 | 1,0 | | T-world-rot |
@@ -133,7 +133,7 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | D-04 | Note palette sentinelle `"NOTE"` non reproduite à l’écriture | Artefact de writer constaté (12/12) ; la lecture la tolère, l’écriture propre ne la génère pas |
 | D-05 | Pipette écran limitée à la fenêtre Vox Ice | egui/wgpu n’expose aucune capture du bureau OS ; la capture de la fenêtre échantillonne le clic suivant (PA-02 reste à 0,5) |
 | D-07 | (résolu) Halo atmosphère | Formule exacte récupérée par REA (rapport 14) et implémentée : intégrateur 16×8, phases littérales, défauts du ctor. Le rayon du disque solaire reste notre paramètre en degrés (référence : cône `cos(20°·aire)`) et l’intensité soleil est mappée via `sun_color` — divergences de paramétrage documentées en code |
-| D-08 | Capture de copie monde différente de la référence | REA (rapport 12 §2) : `ocopy` capture les enfants sélectionnés du groupe de la sélection (clonés + prémultiplication contexte) ; Vox Ice capture les objets feuille sélectionnés/multi-sélectionnés. Le collage lui-même est verbatim dans les deux (testé) ; W-01 reste à 0,5 |
+| D-08 | Collage profond : modèles clonés chez Vox Ice, partagés (content ref) dans la référence ; garde-cycle du pré-filtre non implémentée (payloads feuilles : inatteignable) | Capture (ancre dernier, ordre du groupe, prémultiplication toutes frames) et splice (groupe destination, rebase inverse, prepend) sont fidèles REA (rapport 15) ; la politique deep/ref sur les modèles est un choix Vox Ice documenté |
 
 **Poids total actuel** : somme des lignes ci-dessus (à recalculer à chaque ajout de ligne en
 revue de phase). Le score n’est jamais annoncé sans le détail par ligne et les tests verts associés.
@@ -369,3 +369,15 @@ revue de phase). Le score n’est jamais annoncé sans le détail par ligne et l
   W-01, W-10, PA-02, R-08, X-03, F-05 (17 pts de poids structurellement non
   fermables en clean-room — plafond honnête ≈ 96,8 % si W-01+W-10 promus).
   Suite : 233 tests verts (avec et sans fixtures), clippy/fmt propres.
+- **2026-12-17 (round-7, W-01 REA)** : copie/collage réécrits fidèlement au
+  rapport 15 (`FUN_14005cb80`/`FUN_14005f500`/`FUN_140076480`) : ancre = dernier
+  élément, payload = enfants sélectionnés du groupe ancêtre en ordre du groupe,
+  `ctx` = fold gauche sur toute la sélection, prémultiplication de **toutes** les
+  frames à la copie (garde identité), collage = rebase `inverse(ctxBefore)` +
+  prepend dans le groupe destination du dernier pré-sélectionné, échec sans
+  groupe (clipboard intact), hauteur/cap du pré-filtre. Tests : capture par ancre
+  dernière, échec racine, rebase inter-groupes aux valeurs exactes (−69/−68),
+  double collage verbatim. `W-01` promu (D-08 révisée : politique deep/ref modèles).
+  **Score : 252,0/263 ≈ 95,8 %**, 58/63 lignes, 42/46 critiques. Restent à 0,5 :
+  W-10, PA-02, R-08, X-03, F-05 — plafond dur ≈ 96,8 % confirmé par le calcul
+  (leur promotion conjointe + W-10 donnerait 254,5/263).

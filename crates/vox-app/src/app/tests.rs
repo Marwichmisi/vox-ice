@@ -135,6 +135,17 @@ fn two_object_app() -> (VoxIceApp, i32, i32) {
     (app, t1, t2)
 }
 
+/// `two_object_app` with both leaves under one group (reference
+/// copy/paste anchor requirement: shipped scenes always group).
+fn grouped_two_object_app() -> (VoxIceApp, i32, i32) {
+    let (mut app, t1, t2) = two_object_app();
+    let mut g = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    let grp = vox_core::world::group_nodes(&mut g, &[t1, t2], "g");
+    assert!(grp >= 0);
+    app.doc.raw_chunks = vox_core::world::with_scene_chunks(vec![], &g);
+    (app, t1, t2)
+}
+
 #[test]
 fn world_boolean_union_through_app() {
     let (mut app, t1, _t2) = two_object_app();
@@ -149,7 +160,7 @@ fn world_boolean_union_through_app() {
 
 #[test]
 fn world_object_clipboard_deep_paste() {
-    let (mut app, t1, _t2) = two_object_app();
+    let (mut app, t1, _t2) = grouped_two_object_app();
     app.world_copy_object(true);
     assert!(!app.obj_clipboards.is_empty());
     let nodes_before = vox_core::scene::parse_scene(&app.doc.raw_chunks)
@@ -284,7 +295,7 @@ fn world_boolean_rotated_ops() {
 
 #[test]
 fn console_world_commands_copy_paste_and_astep() {
-    let (mut app, t1, _t2) = two_object_app();
+    let (mut app, t1, _t2) = grouped_two_object_app();
     app.exec_console("ocopy");
     assert!(!app.obj_clipboards.is_empty(), "status: {}", app.status);
     app.exec_console("opaste");
@@ -548,7 +559,7 @@ fn olevel_enter_leave_and_ground() {
 
 #[test]
 fn world_ref_paste_shares_model_and_cut_removes() {
-    let (mut app, t1, _t2) = two_object_app();
+    let (mut app, t1, _t2) = grouped_two_object_app();
     app.world_copy_object(false);
     let clip = app.obj_clipboards.first().unwrap();
     assert!(!clip.deep);
@@ -561,6 +572,7 @@ fn world_ref_paste_shares_model_and_cut_removes() {
     );
     // Cut (reference semantics): clipboard holds a ref copy, node gone.
     app.selected_node = Some(t1);
+    app.multi_sel.clear();
     let nodes_before = vox_core::scene::parse_scene(&app.doc.raw_chunks)
         .map(|g| g.nodes.len())
         .unwrap_or(0);
@@ -572,7 +584,7 @@ fn world_ref_paste_shares_model_and_cut_removes() {
     let nodes_after = vox_core::scene::parse_scene(&app.doc.raw_chunks)
         .map(|g| g.nodes.len())
         .unwrap_or(0);
-    assert_eq!(nodes_after, nodes_before - 4, "both copied pairs removed");
+    assert_eq!(nodes_after, nodes_before - 2, "the cut pair is removed");
 }
 
 #[test]
@@ -1453,7 +1465,9 @@ fn replace_current_frame_overwrites_in_place() {
 fn world_paste_twice_is_verbatim_no_offset() {
     // REA report 12 §2 [H]: PasteNodes inserts clipboard nodes at
     // their stored translations — no stacking offset arithmetic.
-    let (mut app, t1, _t2) = two_object_app();
+    // (Grouped fixture: reference copy requires a group ancestor,
+    // report 15 §4.)
+    let (mut app, t1, _t2) = grouped_two_object_app();
     app.world_copy_object(true);
     app.world_paste_object();
     app.world_paste_object();
@@ -1552,9 +1566,10 @@ fn autosave_write_mirror_and_clear_roundtrip() {
 }
 
 #[test]
-fn world_copy_captures_only_primary_group_siblings() {
-    // REA report 12 §2.2: ocopy payload = selected children of the
-    // primary selection's group ancestor.
+fn world_copy_captures_last_anchor_group_siblings() {
+    // REA reports 12 §2.2 + 15 §4: ocopy payload = selected children
+    // of the group ancestor of the LAST snapshot element (tb here,
+    // placed last in multi_sel), in group order.
     use vox_core::scene::Node;
     let mut app = VoxIceApp::default();
     app.doc.models = vec![
@@ -1574,28 +1589,27 @@ fn world_copy_captures_only_primary_group_siblings() {
     assert!(grp >= 0);
     app.doc.raw_chunks = vox_core::world::with_scene_chunks(vec![], &g);
     app.selected_node = Some(ta);
-    app.multi_sel = vec![tb, tc];
+    app.multi_sel = vec![tc, tb]; // anchor = last element (tb, grouped)
     app.world_copy_object(true);
     assert_eq!(
         app.obj_clipboards.len(),
         2,
-        "only primary-group siblings captured: {}",
+        "only anchor-group siblings captured: {}",
         app.status
     );
-    assert!(app
-        .obj_clipboards
-        .iter()
-        .all(|c| c.parent_group == Some(grp)));
-    // Root-level fallback (no group ancestor): all selected leaves.
+    let _ = grp;
+    // No group ancestor: reference copy FAILS (report 15 §4) and
+    // leaves any previous clipboard untouched.
     let (mut app2, t1, t2) = two_object_app();
     app2.selected_node = Some(t1);
     app2.multi_sel = vec![t2];
     app2.world_copy_object(true);
-    assert_eq!(
-        app2.obj_clipboards.len(),
-        2,
-        "root selections still copy (D-08 fallback)"
+    assert!(
+        app2.obj_clipboards.is_empty(),
+        "root copy must fail: {}",
+        app2.status
     );
+    assert!(app2.status.contains("group"), "status: {}", app2.status);
     let _ = Node::Shape {
         id: 0,
         attrs: vec![],
@@ -1721,4 +1735,64 @@ fn anim_job_honours_cancellation() {
     assert_eq!(run_anim_job(&job, &live), 2);
     assert!(dir.join("anim_00.png").is_file() && dir.join("anim_01.png").is_file());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn world_paste_rebases_into_destination_group() {
+    // REA report 15 §2.4/§3: stored = ctxCopy ∘ local at copy,
+    // pasted = inverse(ctxBefore) ∘ stored at paste, prepended to
+    // the destination group (anchor = last before-selected node).
+    let mut app = VoxIceApp::default();
+    app.doc.models = vec![
+        Model::new([1, 1, 1]).unwrap(),
+        Model::new([1, 1, 1]).unwrap(),
+        Model::new([1, 1, 1]).unwrap(),
+    ];
+    let mut g = SceneGraph {
+        nodes: vec![],
+        layers: vec![],
+    };
+    let t1 = vox_core::world::add_object(&mut g, 0, 0, [10, 0, 0]);
+    let t2 = vox_core::world::add_object(&mut g, 1, 0, [11, 0, 0]);
+    let t3 = vox_core::world::add_object(&mut g, 2, 0, [100, 0, 0]);
+    let g1 = vox_core::world::group_nodes(&mut g, &[t1, t2], "g1");
+    let g2 = vox_core::world::group_nodes(&mut g, &[t3], "g2");
+    assert!(g1 >= 0 && g2 >= 0);
+    app.doc.raw_chunks = vox_core::world::with_scene_chunks(vec![], &g);
+    // Copy t1+t2 (ctx fold = [21,0,0]): stored = ctx∘local = [31,0,0] / [32,0,0].
+    app.selected_node = Some(t1);
+    app.multi_sel = vec![t2];
+    app.world_copy_object(true);
+    assert_eq!(app.obj_clipboards.len(), 2, "{}", app.status);
+    // Paste with t3 (other group) selected: ctxBefore=[100,0,0].
+    app.selected_node = Some(t3);
+    app.multi_sel.clear();
+    app.world_paste_object();
+    assert_eq!(app.obj_clipboards.len(), 2);
+    let g = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    let first = app.selected_node.expect("pasted selected");
+    let trans_of = |id: i32| match g.node(id) {
+        Some(vox_core::scene::Node::Transform { frames, .. }) => frames[0].translation,
+        _ => panic!("transform {id}"),
+    };
+    assert_eq!(trans_of(first), [-69, 0, 0], "inv([100]) ∘ stored([31])");
+    let second = app.multi_sel[0];
+    assert_eq!(trans_of(second), [-68, 0, 0], "inv([100]) ∘ stored([32])");
+    // Destination group children: pasted prepended before t3.
+    match g.node(g2) {
+        Some(vox_core::scene::Node::Group { children, .. }) => {
+            assert_eq!(children[0], first);
+            assert_eq!(children[1], second);
+            assert_eq!(children[2], t3);
+        }
+        _ => panic!("g2 must be a group"),
+    }
+    // Source group unchanged (its children are t1, t2, and the
+    // nested g2 subgroup per group_nodes sample convention).
+    match g.node(g1) {
+        Some(vox_core::scene::Node::Group { children, .. }) => {
+            assert_eq!(children, &vec![t1, t2, g2], "source group untouched");
+        }
+        _ => panic!("g1 must be a group"),
+    }
 }
