@@ -291,14 +291,14 @@ impl VoxIceApp {
         let Ok(g) = vox_core::scene::parse_scene(&self.doc.raw_chunks) else {
             return;
         };
-        // (model_id, rotation, translation, layer) for a leaf object.
+        // (model_id, world rotation, world translation, layer) for
+        // a leaf object. Ancestor transforms COMPOSE (W-06): the
+        // same world_frame_of convention as the viewport painter
+        // and marquee, so nested objects boolean where they render.
         type Bound = (i32, [[i32; 3]; 3], [i32; 3], i32);
         let bound = |tid: i32| -> Option<Bound> {
             let vox_core::scene::Node::Transform {
-                child_id,
-                frames,
-                layer_id,
-                ..
+                child_id, layer_id, ..
             } = g.node(tid)?
             else {
                 return None;
@@ -307,14 +307,8 @@ impl VoxIceApp {
                 return None;
             };
             let mid = models.first().map(|m| m.0)?;
-            let f = frames.first();
-            Some((
-                mid,
-                f.map(|f| f.rotation)
-                    .unwrap_or([[1, 0, 0], [0, 1, 0], [0, 0, 1]]),
-                f.map(|f| f.translation).unwrap_or([0; 3]),
-                *layer_id,
-            ))
+            let (rot, trans) = super::world_ops::world_frame_of(&g, tid);
+            Some((mid, rot, trans, *layer_id))
         };
         let Some((amid, rot_a, ta, layer_a)) = bound(a_id) else {
             self.status = "boolean: selection is not an object".into();
@@ -466,7 +460,34 @@ impl VoxIceApp {
             if tid < 0 {
                 return false;
             }
-            let ok = vox_core::world::set_transform_frame0(gr, tid, rot_a, new_trans);
+            // add_object parents under the first group: convert the
+            // desired WORLD frame (rot_a/new_trans, ancestor-
+            // composed) into that parent's local frame so the
+            // result renders exactly where the boolean computed it.
+            let (lrot, ltrans) = match super::world_ops::parent_of(gr, tid) {
+                Some(pid) => {
+                    let (rp, tp) = super::world_ops::world_frame_of(gr, pid);
+                    let transpose = |m: &[[i32; 3]; 3]| {
+                        [
+                            [m[0][0], m[1][0], m[2][0]],
+                            [m[0][1], m[1][1], m[2][1]],
+                            [m[0][2], m[1][2], m[2][2]],
+                        ]
+                    };
+                    let rpt = transpose(&rp);
+                    let d = [
+                        new_trans[0] - tp[0],
+                        new_trans[1] - tp[1],
+                        new_trans[2] - tp[2],
+                    ];
+                    (
+                        vox_core::world::matmul(&rpt, &rot_a),
+                        apply_rt(&rpt, [0, 0, 0], d),
+                    )
+                }
+                None => (rot_a, new_trans),
+            };
+            let ok = vox_core::world::set_transform_frame0(gr, tid, lrot, ltrans);
             new_tid = Some(tid);
             ok
         });

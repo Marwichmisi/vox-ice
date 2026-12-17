@@ -252,4 +252,71 @@ mod tests {
         assert!(parse_dict("no equals here").is_err());
         assert!(export_component(&doc, "bogus").is_err());
     }
+
+    fn chunk_dict(pairs: &[(&str, &str)], prefix: &[u8]) -> Vec<u8> {
+        let mut c = Vec::new();
+        c.extend_from_slice(prefix);
+        c.extend_from_slice(&(pairs.len() as i32).to_le_bytes());
+        for (k, v) in pairs {
+            c.extend_from_slice(&(k.len() as i32).to_le_bytes());
+            c.extend_from_slice(k.as_bytes());
+            c.extend_from_slice(&(v.len() as i32).to_le_bytes());
+            c.extend_from_slice(v.as_bytes());
+        }
+        c
+    }
+
+    #[test]
+    fn render_and_camera_components_round_trip() {
+        let mut doc = Document::default();
+        doc.models.push(Model::new([2, 2, 2]).unwrap());
+        doc.raw_chunks.push(vox_core::RawChunk {
+            id: *b"rOBJ",
+            children: Vec::new(),
+            content: chunk_dict(&[("_env._mode", "1"), ("_bounces", "4")], &[]),
+        });
+        doc.raw_chunks.push(vox_core::RawChunk {
+            id: *b"rCAM",
+            children: Vec::new(),
+            content: chunk_dict(&[("_fov", "50"), ("_name", "main")], &7i32.to_le_bytes()),
+        });
+        // Export contains the dict pairs from both chunks.
+        let render = export_component(&doc, "render").unwrap();
+        assert!(render.contains("_env._mode = 1"), "{render}");
+        assert!(render.contains("_bounces = 4"), "{render}");
+        let camera = export_component(&doc, "camera").unwrap();
+        assert!(camera.contains("_fov = 50"), "{camera}");
+        assert!(camera.contains("_name = main"), "{camera}");
+        // Import into a doc whose chunks carry different values:
+        // exported keys overwrite, unexported keys are preserved,
+        // and the rCAM slot prefix survives byte-identically.
+        let mut other = Document::default();
+        other.raw_chunks.push(vox_core::RawChunk {
+            id: *b"rOBJ",
+            children: Vec::new(),
+            content: chunk_dict(&[("_env._mode", "0"), ("_keep", "yes")], &[]),
+        });
+        other.raw_chunks.push(vox_core::RawChunk {
+            id: *b"rCAM",
+            children: Vec::new(),
+            content: chunk_dict(&[("_fov", "90")], &7i32.to_le_bytes()),
+        });
+        import_component(&mut other, "render", &render).unwrap();
+        let back = export_component(&other, "render").unwrap();
+        assert!(back.contains("_env._mode = 1"), "{back}");
+        assert!(
+            back.contains("_keep = yes"),
+            "unmentioned keys preserved: {back}"
+        );
+        import_component(&mut other, "camera", &camera).unwrap();
+        let back_cam = export_component(&other, "camera").unwrap();
+        assert!(back_cam.contains("_fov = 50"), "{back_cam}");
+        assert!(back_cam.contains("_name = main"), "{back_cam}");
+        let rcam = other.raw_chunks.iter().find(|c| &c.id == b"rCAM").unwrap();
+        assert_eq!(
+            &rcam.content[0..4],
+            &7i32.to_le_bytes(),
+            "slot prefix preserved"
+        );
+    }
 }

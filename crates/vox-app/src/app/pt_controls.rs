@@ -135,6 +135,26 @@ impl VoxIceApp {
                     ));
                 }
             });
+            // Depth of field / bloom (R-06): mirrors CLI render-pt.
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::Slider::new(&mut self.pt_dof_radius, 0.0..=2.0).text("DoF radius"));
+                ui.add(egui::Slider::new(&mut self.pt_blades, 0..=12).text("Blades"));
+                let mut focus_on = self.pt_focus.is_some();
+                if ui.checkbox(&mut focus_on, "Focus").changed() {
+                    self.pt_focus = if focus_on {
+                        Some(self.pt_focus.unwrap_or(30.0))
+                    } else {
+                        None
+                    };
+                }
+                if let Some(f) = &mut self.pt_focus {
+                    ui.add(egui::Slider::new(f, 1.0..=500.0).text("Focus dist"));
+                }
+                ui.add(
+                    egui::Slider::new(&mut self.pt_bloom_threshold, 0.0..=4.0).text("Bloom thr"),
+                );
+                ui.add(egui::Slider::new(&mut self.pt_bloom_strength, 0.0..=2.0).text("Bloom amt"));
+            });
         }
     }
 }

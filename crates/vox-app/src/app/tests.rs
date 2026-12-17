@@ -975,3 +975,468 @@ fn autosave_candidates_and_newest_recovery() {
     assert_eq!(tie, Some(&a), "ties keep the first candidate (cwd)");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn drop_classification_table() {
+    use super::ui::{classify_drop, DropAction};
+    // Model mode: project files open, model files become patterns.
+    assert_eq!(classify_drop("vox", false), DropAction::OpenProject);
+    assert_eq!(classify_drop("ICE", false), DropAction::OpenProject);
+    assert_eq!(
+        classify_drop("obj", false),
+        DropAction::LoadPattern { place: false }
+    );
+    assert_eq!(
+        classify_drop("slab", false),
+        DropAction::LoadPattern { place: false }
+    );
+    assert_eq!(
+        classify_drop("qb", false),
+        DropAction::LoadPattern { place: false }
+    );
+    // World mode: everything supported loads as pattern + places.
+    assert_eq!(
+        classify_drop("vox", true),
+        DropAction::LoadPattern { place: true }
+    );
+    assert_eq!(
+        classify_drop("xraw", true),
+        DropAction::LoadPattern { place: true }
+    );
+    // Unsupported extensions ignored in both modes.
+    assert_eq!(classify_drop("blend", false), DropAction::Ignore);
+    assert_eq!(classify_drop("", true), DropAction::Ignore);
+}
+
+fn synth_pick(midx: usize, index: u8, cell: [i32; 3], normal: [f32; 3]) -> Pick {
+    Pick {
+        midx,
+        hit: vox_render::Hit {
+            index,
+            cell,
+            normal,
+            t: 0.0,
+        },
+        transform_id: None,
+    }
+}
+
+#[test]
+fn alt_pipette_sets_selected_without_editing() {
+    let mut app = VoxIceApp::default();
+    app.doc.models = vec![Model::new([4, 4, 4]).unwrap()];
+    app.apply_edit(0, vec![edit(1, 2, 3, 5)]);
+    app.selected = 1;
+    let rev = app.doc.revision;
+    let pick = synth_pick(0, 5, [1, 2, 3], [1.0, 0.0, 0.0]);
+    app.apply_pick(pick, true, false, false);
+    assert_eq!(app.selected, 5);
+    assert!(
+        app.status.contains("picked color 5"),
+        "status: {}",
+        app.status
+    );
+    assert_eq!(app.doc.revision, rev, "pipette must not edit the document");
+    assert_eq!(app.doc.models[0].voxel_count(), 1);
+    // Alt wins over world mode (checked first in apply_pick).
+    app.world_mode = true;
+    app.selected = 2;
+    app.apply_pick(
+        synth_pick(0, 5, [1, 2, 3], [1.0, 0.0, 0.0]),
+        true,
+        false,
+        false,
+    );
+    assert_eq!(app.selected, 5, "Alt pipette fires in world mode too");
+    assert!(app.selected_node.is_none());
+}
+
+#[test]
+fn shift_swaps_attach_erase_but_not_paint() {
+    for (tool, shift, expect_cell, expect_next) in [
+        (Tool::Attach, true, 0u8, 0u8),  // Attach+Shift = Erase at cell
+        (Tool::Erase, true, 9u8, 7u8),   // Erase+Shift = Attach beyond cell
+        (Tool::Paint, true, 7u8, 0u8),   // Paint+Shift = Paint (identity)
+        (Tool::Attach, false, 9u8, 7u8), // Attach plain
+    ] {
+        let mut app = VoxIceApp::default();
+        app.doc.models = vec![Model::new([4, 4, 4]).unwrap()];
+        app.apply_edit(0, vec![edit(1, 2, 3, 9)]);
+        app.selection_model = 0;
+        app.brush_mode = BrushMode::Vox;
+        app.brush_size = 1;
+        app.tool = tool;
+        app.selected = 7;
+        app.apply_pick(
+            synth_pick(0, 9, [1, 2, 3], [1.0, 0.0, 0.0]),
+            false,
+            shift,
+            false,
+        );
+        assert_eq!(
+            app.doc.models[0].get(1, 2, 3).unwrap(),
+            expect_cell,
+            "{tool:?} shift={shift} cell"
+        );
+        assert_eq!(
+            app.doc.models[0].get(2, 2, 3).unwrap(),
+            expect_next,
+            "{tool:?} shift={shift} cell+normal"
+        );
+        assert_eq!(app.tool, tool, "Shift override must not persist");
+    }
+}
+
+#[test]
+fn attach_beyond_model_edge_is_refused() {
+    let mut app = VoxIceApp::default();
+    app.doc.models = vec![Model::new([4, 4, 4]).unwrap()];
+    app.apply_edit(0, vec![edit(3, 2, 3, 9)]);
+    app.selection_model = 0;
+    app.brush_mode = BrushMode::Vox;
+    app.brush_size = 1;
+    app.tool = Tool::Attach;
+    app.selected = 7;
+    let before = app.doc.models[0].clone();
+    app.apply_pick(
+        synth_pick(0, 9, [3, 2, 3], [1.0, 0.0, 0.0]),
+        false,
+        false,
+        false,
+    );
+    assert_eq!(app.status, "attach refused: outside model");
+    assert_eq!(app.doc.models[0], before);
+}
+
+#[test]
+fn world_duplicate_brush_offsets_by_model_width() {
+    let (mut app, t1, _t2) = two_object_app();
+    let nt = app
+        .world_duplicate_picked(t1, 0)
+        .expect("duplicate applies");
+    assert_ne!(nt, t1);
+    assert_eq!(
+        app.doc.models.len(),
+        2,
+        "duplicate shares the model (reference)"
+    );
+    let g = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    match g.node(nt) {
+        Some(vox_core::scene::Node::Transform {
+            frames, child_id, ..
+        }) => {
+            assert_eq!(frames[0].translation, [2, 0, 0], "offset = model X extent");
+            match g.node(*child_id) {
+                Some(vox_core::scene::Node::Shape { models, .. }) => {
+                    assert_eq!(models.first().map(|m| m.0), Some(0));
+                }
+                _ => panic!("duplicate child must be a shape"),
+            }
+        }
+        _ => panic!("duplicate must be a transform"),
+    }
+    assert_eq!(app.selected_node, Some(nt));
+}
+
+#[test]
+fn world_pattern_placement_offset_and_quarter_turns() {
+    for rot in [0u8, 1, 2, 3, 4] {
+        let mut app = VoxIceApp::default();
+        app.doc.models = vec![
+            Model::new([2, 2, 2]).unwrap(),
+            Model::new([1, 1, 1]).unwrap(),
+        ];
+        app.pattern_model = 1;
+        app.pattern_offset = [10, 20, 3];
+        app.pattern_rot = rot;
+        app.selected_layer = 0;
+        let nt = app.world_place_pattern([5, 5, 0]).expect("place applies");
+        let g = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+        match g.node(nt) {
+            Some(vox_core::scene::Node::Transform {
+                frames,
+                child_id,
+                layer_id,
+                ..
+            }) => {
+                assert_eq!(frames[0].translation, [15, 25, 3], "rot={rot}");
+                let turns = rot % 4;
+                let mut want = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+                for _ in 0..turns {
+                    want = vox_core::world::matmul(&vox_core::world::quarter_turn(2, 1), &want);
+                }
+                assert_eq!(frames[0].rotation, want, "rot={rot}");
+                assert_eq!(*layer_id, 0);
+                match g.node(*child_id) {
+                    Some(vox_core::scene::Node::Shape { models, .. }) => {
+                        assert_eq!(models.first().map(|m| m.0), Some(1));
+                    }
+                    _ => panic!("pattern child must be a shape"),
+                }
+            }
+            _ => panic!("placed pattern must be a transform"),
+        }
+        assert_eq!(app.selected_node, Some(nt));
+        assert_eq!(
+            app.doc.models.len(),
+            2,
+            "placement shares the pattern model"
+        );
+    }
+}
+
+#[test]
+fn world_wrap_selected_tiles_3x3_around_source() {
+    let (mut app, t1, _t2) = two_object_app();
+    app.wrap_space = [0, 0, 0];
+    let nodes_before = vox_core::scene::parse_scene(&app.doc.raw_chunks)
+        .unwrap()
+        .nodes
+        .len();
+    app.world_wrap_selected();
+    let g = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    assert_eq!(g.nodes.len(), nodes_before + 16, "8 clones x 2 nodes");
+    assert_eq!(app.doc.models.len(), 2, "wrap clones share models");
+    let mut translations: Vec<[i32; 3]> = g
+        .nodes
+        .iter()
+        .filter_map(|n| match n {
+            vox_core::scene::Node::Transform { frames, .. } => {
+                frames.first().map(|f| f.translation)
+            }
+            _ => None,
+        })
+        .collect();
+    translations.sort();
+    for want in [
+        [-2, -1, 0],
+        [-2, 0, 0],
+        [-2, 1, 0],
+        [0, -1, 0],
+        [0, 1, 0],
+        [2, -1, 0],
+        [2, 0, 0],
+        [2, 1, 0],
+    ] {
+        assert!(
+            translations.contains(&want),
+            "missing wrap offset {want:?} in {translations:?}"
+        );
+    }
+    assert_eq!(
+        app.selected_node,
+        Some(t1),
+        "wrap keeps the source selected"
+    );
+    // No selection: status explains, scene untouched.
+    let (mut app2, _, _) = two_object_app();
+    app2.selected_node = None;
+    let n0 = vox_core::scene::parse_scene(&app2.doc.raw_chunks)
+        .unwrap()
+        .nodes
+        .len();
+    app2.world_wrap_selected();
+    assert!(app2.status.contains("wrap"), "status: {}", app2.status);
+    assert_eq!(
+        vox_core::scene::parse_scene(&app2.doc.raw_chunks)
+            .unwrap()
+            .nodes
+            .len(),
+        n0
+    );
+}
+
+#[test]
+fn accumulate_pass_is_running_mean() {
+    use super::render_frame::accumulate_pass;
+    let mut accum: Vec<[f32; 3]> = Vec::new();
+    accumulate_pass(&mut accum, &[[1.0, 0.0, 0.0, 1.0], [0.0, 2.0, 0.0, 1.0]], 0);
+    assert_eq!(
+        accum,
+        vec![[1.0, 0.0, 0.0], [0.0, 2.0, 0.0]],
+        "first pass = sample"
+    );
+    accumulate_pass(&mut accum, &[[3.0, 0.0, 0.0, 1.0], [0.0, 4.0, 0.0, 1.0]], 1);
+    assert_eq!(
+        accum,
+        vec![[2.0, 0.0, 0.0], [0.0, 3.0, 0.0]],
+        "mean of two passes"
+    );
+    accumulate_pass(&mut accum, &[[3.0, 0.0, 3.0, 1.0], [3.0, 3.0, 0.0, 1.0]], 2);
+    assert!((accum[0][0] - 7.0 / 3.0).abs() < 1e-6 && (accum[0][2] - 1.0).abs() < 1e-6);
+    assert!((accum[1][0] - 1.0).abs() < 1e-6 && (accum[1][1] - 3.0).abs() < 1e-6);
+}
+
+#[test]
+fn pt_opts_reflect_dof_focus_bloom_controls() {
+    let mut app = VoxIceApp::default();
+    app.pt_dof_radius = 0.5;
+    app.pt_blades = 6;
+    app.pt_focus = Some(42.0);
+    app.pt_bloom_threshold = 1.5;
+    app.pt_bloom_strength = 0.9;
+    let opts = app.pt_opts_for(0);
+    assert_eq!(opts.dof_radius, 0.5);
+    assert_eq!(opts.blades, 6);
+    assert_eq!(opts.focus_distance, Some(42.0));
+    assert_eq!(opts.bloom_threshold, 1.5);
+    assert_eq!(opts.bloom_strength, 0.9);
+}
+
+#[test]
+fn obj_pattern_load_stores_source_palette_for_match() {
+    let dir = std::env::temp_dir().join(format!("voxice-objpat-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Unit cube OBJ (1x1x1 at origin in file space).
+    let obj = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\n\
+               f 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n";
+    let path = dir.join("cube.obj");
+    std::fs::write(&path, obj).unwrap();
+    let mut app = VoxIceApp::default();
+    app.load_pattern_file_from(&path);
+    assert!(
+        app.pattern_palette.is_some(),
+        "OBJ pattern stores a source palette (status: {})",
+        app.status
+    );
+    app.match_pattern_palette();
+    assert!(
+        app.status.contains("matched"),
+        "match must not refuse OBJ patterns: {}",
+        app.status
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn world_boolean_composes_ancestor_rotation() {
+    use vox_core::scene::{Frame, Node};
+    use vox_core::world::BoolOp;
+    // A (2 cells along local X) and B (1 cell) nested under an outer
+    // Transform rotated +90deg about Z at [10,0,0]. B's leaf offset
+    // [1,0,0] lands its voxel exactly on A's second cell in world
+    // space, so Intersect must keep exactly that one cell — only if
+    // ancestor rotation composes in bound() (W-06).
+    let mut app = VoxIceApp::default();
+    let mut a = Model::new([2, 1, 1]).unwrap();
+    a.set(0, 0, 0, 2).unwrap();
+    a.set(1, 0, 0, 2).unwrap();
+    let mut b = Model::new([1, 1, 1]).unwrap();
+    b.set(0, 0, 0, 3).unwrap();
+    app.doc.models = vec![a, b];
+    let outer_frame = Frame::new([10, 0, 0]);
+    let mut g = SceneGraph {
+        nodes: vec![
+            Node::Shape {
+                id: 10,
+                attrs: vec![],
+                models: vec![(0, vec![])],
+            },
+            Node::Transform {
+                id: 11,
+                attrs: vec![],
+                child_id: 10,
+                layer_id: 0,
+                frames: vec![Frame::new([0, 0, 0])],
+            },
+            Node::Shape {
+                id: 12,
+                attrs: vec![],
+                models: vec![(1, vec![])],
+            },
+            Node::Transform {
+                id: 13,
+                attrs: vec![],
+                child_id: 12,
+                layer_id: 0,
+                frames: vec![Frame::new([1, 0, 0])],
+            },
+            Node::Group {
+                id: 14,
+                attrs: vec![],
+                children: vec![11, 13],
+            },
+            Node::Transform {
+                id: 15,
+                attrs: vec![],
+                child_id: 14,
+                layer_id: -1,
+                frames: vec![outer_frame],
+            },
+        ],
+        layers: vec![],
+    };
+    // Set the outer rotation through the codec-aware setter so the
+    // `_r` attribute/code round-trips through chunk encoding.
+    assert!(vox_core::world::set_transform_frame0(
+        &mut g,
+        15,
+        vox_core::world::quarter_turn(2, 1),
+        [10, 0, 0]
+    ));
+    // Sanity: composed world frames overlap exactly as designed.
+    let (ra, ta) = super::world_ops::world_frame_of(&g, 11);
+    let (rb, tb) = super::world_ops::world_frame_of(&g, 13);
+    let cell = |rot: &[[i32; 3]; 3], t: [i32; 3], p: [i32; 3]| {
+        [
+            rot[0][0] * p[0] + rot[0][1] * p[1] + rot[0][2] * p[2] + t[0],
+            rot[1][0] * p[0] + rot[1][1] * p[1] + rot[1][2] * p[2] + t[1],
+            rot[2][0] * p[0] + rot[2][1] * p[1] + rot[2][2] * p[2] + t[2],
+        ]
+    };
+    assert_eq!(
+        cell(&ra, ta, [1, 0, 0]),
+        cell(&rb, tb, [0, 0, 0]),
+        "A cell 2 and B cell coincide in world space"
+    );
+    app.doc.raw_chunks = vox_core::world::with_scene_chunks(vec![], &g);
+    app.selected_node = Some(11);
+    app.multi_sel = vec![13];
+    app.world_boolean(BoolOp::Intersect);
+    let r = &app.doc.models[2];
+    assert_eq!(
+        r.voxel_count(),
+        1,
+        "ancestor-composed overlap keeps one cell"
+    );
+    assert_eq!(r.get(0, 0, 0).unwrap(), 2, "A wins intersect colour");
+    // Result world frame equals A's world frame (outer rotation kept
+    // through whichever parent add_object chose).
+    let g2 = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    let nt = app.selected_node.unwrap();
+    let (rrot, rtrans) = super::world_ops::world_frame_of(&g2, nt);
+    assert_eq!(rrot, ra, "result world rotation = A world rotation");
+    assert_eq!(
+        rtrans,
+        cell(&ra, ta, [1, 0, 0]),
+        "result world origin = A frame applied to the result cell"
+    );
+}
+
+#[test]
+fn replace_current_frame_overwrites_in_place() {
+    let (mut app, _t1, _t2) = two_object_app();
+    // Pack both models as animation frames 0 and 1.
+    app.exec_console("opack");
+    let g = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    let anims = vox_core::world::animation_models(&g);
+    assert_eq!(anims.len(), 2, "pack creates two frames: {anims:?}");
+    let (f1, src_mid) = anims[1];
+    app.anim_frame = 1;
+    app.selection_model = 0; // model 0 carries index 2 at (0,0,0)
+    let n_models = app.doc.models.len();
+    assert!(app.replace_current_frame());
+    assert_eq!(
+        app.doc.models.len(),
+        n_models,
+        "replace must not add models"
+    );
+    assert_eq!(app.doc.models[src_mid as usize].get(0, 0, 0).unwrap(), 2);
+    let g2 = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    let anims2 = vox_core::world::animation_models(&g2);
+    assert_eq!(anims2, anims, "frame entries unchanged by replace (f={f1})");
+    // Undo restores the overwritten content.
+    assert!(app.journal.undo(&mut app.doc));
+    assert_eq!(app.doc.models[src_mid as usize].get(0, 0, 0).unwrap(), 3);
+}

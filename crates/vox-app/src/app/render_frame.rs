@@ -35,6 +35,11 @@ impl VoxIceApp {
             vignette: self.pt_vignette,
             aces: self.pt_aces,
             gamma: self.pt_gamma,
+            dof_radius: self.pt_dof_radius,
+            blades: self.pt_blades,
+            focus_distance: self.pt_focus,
+            bloom_threshold: self.pt_bloom_threshold,
+            bloom_strength: self.pt_bloom_strength,
             projection: self.pt_projection,
             ibl: self.ibl_map.clone(),
             ..Default::default()
@@ -160,6 +165,30 @@ impl VoxIceApp {
             Ok(()) => self.status = format!("{label}: wrote {}", path.display()),
             Err(e) => self.status = format!("{label} failed: {e}"),
         }
+    }
+}
+
+/// One progressive-PT accumulation step (R-01): running mean of
+/// linear HDR samples. `pass` is the 0-based index of the incoming
+/// pass (0 = first, replaces the zero buffer). Length mismatches
+/// (size change) reinitialize the buffer to the first sample's mean.
+/// Pure helper so the accumulation math is testable headlessly.
+pub(super) fn accumulate_pass(accum: &mut Vec<[f32; 3]>, hdr: &[[f32; 4]], pass: u32) {
+    if accum.len() != hdr.len() {
+        accum.clear();
+        accum.resize(hdr.len(), [0.0; 3]);
+    }
+    if pass == 0 {
+        for (a, px) in accum.iter_mut().zip(hdr) {
+            *a = [px[0], px[1], px[2]];
+        }
+        return;
+    }
+    let n = (pass + 1) as f32;
+    for (a, px) in accum.iter_mut().zip(hdr) {
+        a[0] += (px[0] - a[0]) / n;
+        a[1] += (px[1] - a[1]) / n;
+        a[2] += (px[2] - a[2]) / n;
     }
 }
 

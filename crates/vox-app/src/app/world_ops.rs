@@ -277,6 +277,83 @@ impl VoxIceApp {
         }
     }
 
+    /// World Duplicate brush core (W-09): duplicate transform `tid`
+    /// beside itself by the picked model's X extent (shared model,
+    /// reference semantics), select the copy. `midx` is the picked
+    /// model index used for the extent fallback. Returns the new
+    /// transform id when the scene op applied.
+    pub(super) fn world_duplicate_picked(&mut self, tid: i32, midx: usize) -> Option<i32> {
+        self.selected_node = Some(tid);
+        let parsed = vox_core::scene::parse_scene(&self.doc.raw_chunks).ok();
+        let mid = parsed.as_ref().and_then(|gr| {
+            let vox_core::scene::Node::Transform { child_id, .. } = gr.node(tid)? else {
+                return None;
+            };
+            let vox_core::scene::Node::Shape { models, .. } = gr.node(*child_id)? else {
+                return None;
+            };
+            models.first().map(|m| m.0)
+        });
+        let msize = self
+            .doc
+            .models
+            .get(midx)
+            .map(|m| m.size())
+            .unwrap_or([1, 1, 1]);
+        let mid = mid?;
+        let mut new_tid: Option<i32> = None;
+        let delta = [msize[0] as i32, 0, 0];
+        self.apply_scene_op("Duplicate object", |gr| {
+            new_tid = vox_core::world::duplicate_object(gr, tid, mid, delta);
+            new_tid.is_some()
+        });
+        if let Some(nt) = new_tid {
+            self.selected_node = Some(nt);
+            self.status = format!("duplicated as object {nt}");
+        }
+        new_tid
+    }
+
+    /// World Pattern brush core (W-09): place the active pattern
+    /// model as a new object at ground cell `ground` + pattern
+    /// offset, rotated by `pattern_rot` quarter-turns about Z
+    /// (composed Q^n, matching the voxel stamp sense). Returns the
+    /// new transform id when the scene op applied.
+    pub(super) fn world_place_pattern(&mut self, ground: [i32; 3]) -> Option<i32> {
+        if self.pattern_model >= self.doc.models.len() {
+            self.status = "pattern: no pattern model loaded".into();
+            return None;
+        }
+        let trans = [
+            ground[0] + self.pattern_offset[0],
+            ground[1] + self.pattern_offset[1],
+            ground[2] + self.pattern_offset[2],
+        ];
+        let mid = self.pattern_model as i32;
+        let layer = self.selected_layer;
+        let mut rot = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        for _ in 0..self.pattern_rot % 4 {
+            rot = vox_core::world::matmul(&vox_core::world::quarter_turn(2, 1), &rot);
+        }
+        let mut new_tid: Option<i32> = None;
+        self.apply_scene_op("Place pattern", |gr| {
+            let tid = vox_core::world::add_object(gr, mid, layer, trans);
+            if tid < 0 {
+                return false;
+            }
+            let ok = vox_core::world::set_transform_frame0(gr, tid, rot, trans);
+            if ok {
+                new_tid = Some(tid);
+            }
+            ok
+        });
+        if let Some(nt) = new_tid {
+            self.selected_node = Some(nt);
+            self.status = format!("pattern placed (object {nt})");
+        }
+        new_tid
+    }
+
     /// World marquee select (`b_obj msel`): select leaf transforms
     /// whose world origin projects inside the drag rectangle.
     /// Plain replaces, SHIFT adds, SHIFT+ALT removes.
@@ -433,9 +510,16 @@ pub(super) fn is_descendant_of(
     false
 }
 
-/// World-space origin of a transform: compose frame-0 rotations
-/// and translations from the root down to `tid`.
-pub(super) fn world_origin_of(graph: &vox_core::scene::SceneGraph, tid: i32) -> [f32; 3] {
+/// World frame (rotation, translation) of `tid`: compose frame-0
+/// rotations and translations from the root down to `tid` (the same
+/// convention `world_origin_of` has always used for origins).
+/// Groups carry no frames and are skipped. Shared by the viewport
+/// painter, marquee projection and the world boolean so nested
+/// objects compose identically everywhere (W-06).
+pub(crate) fn world_frame_of(
+    graph: &vox_core::scene::SceneGraph,
+    tid: i32,
+) -> ([[i32; 3]; 3], [i32; 3]) {
     let mut chain = vec![tid];
     let mut cur = tid;
     for _ in 0..4096 {
@@ -471,5 +555,12 @@ pub(super) fn world_origin_of(graph: &vox_core::scene::SceneGraph, tid: i32) -> 
             }
         }
     }
+    (rot, trans)
+}
+
+/// World-space origin of a transform: compose frame-0 rotations
+/// and translations from the root down to `tid`.
+pub(super) fn world_origin_of(graph: &vox_core::scene::SceneGraph, tid: i32) -> [f32; 3] {
+    let (_, trans) = world_frame_of(graph, tid);
     [trans[0] as f32, trans[1] as f32, trans[2] as f32]
 }

@@ -181,8 +181,8 @@ impl VoxIceApp {
             }
             "ounion" => self.world_boolean(vox_core::world::BoolOp::Union),
             "ointer" => self.world_boolean(vox_core::world::BoolOp::Intersect),
-            "osubtract" => self.world_boolean(vox_core::world::BoolOp::Subtract),
-            "oreplace" => self.world_boolean(vox_core::world::BoolOp::Replace),
+            "osubtract" | "osub" => self.world_boolean(vox_core::world::BoolOp::Subtract),
+            "oreplace" | "orep" => self.world_boolean(vox_core::world::BoolOp::Replace),
             "aadd" => self.console_add_frame(),
             "adel" => self.console_delete_frame(),
             "arev" => {

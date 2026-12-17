@@ -159,40 +159,8 @@ impl VoxIceApp {
                                                     ]);
                                                 }
                                             }
-                                            if let Some(mut trans) = placed {
-                                                trans = [
-                                                    trans[0] + self.pattern_offset[0],
-                                                    trans[1] + self.pattern_offset[1],
-                                                    trans[2] + self.pattern_offset[2],
-                                                ];
-                                                let mid = self.pattern_model as i32;
-                                                let layer = self.selected_layer;
-                                                let mut rot = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-                                                for _ in 0..self.pattern_rot % 4 {
-                                                    rot = vox_core::world::matmul(
-                                                        &vox_core::world::quarter_turn(2, 1),
-                                                        &rot,
-                                                    );
-                                                }
-                                                let mut new_tid: Option<i32> = None;
-                                                self.apply_scene_op("Place pattern", |gr| {
-                                                    let tid = vox_core::world::add_object(
-                                                        gr, mid, layer, trans,
-                                                    );
-                                                    if tid < 0 {
-                                                        return false;
-                                                    }
-                                                    let ok = vox_core::world::set_transform_frame0(
-                                                        gr, tid, rot, trans,
-                                                    );
-                                                    new_tid = Some(tid);
-                                                    ok
-                                                });
-                                                if let Some(nt) = new_tid {
-                                                    self.selected_node = Some(nt);
-                                                    self.status =
-                                                        format!("pattern placed (object {nt})");
-                                                }
+                                            if let Some(trans) = placed {
+                                                self.world_place_pattern(trans);
                                             } else {
                                                 self.status =
                                                     "pattern: click below the horizon".into();
@@ -206,52 +174,7 @@ impl VoxIceApp {
                                     if let Some(pos) = response.interact_pointer_pos() {
                                         if let Some(pick) = self.pick_at(rect, pos) {
                                             if let Some(tid) = pick.transform_id {
-                                                self.selected_node = Some(tid);
-                                                let (mid, msize) = {
-                                                    let parsed = vox_core::scene::parse_scene(
-                                                        &self.doc.raw_chunks,
-                                                    )
-                                                    .ok();
-                                                    let mid = parsed.as_ref().and_then(|gr| {
-                                                        let vox_core::scene::Node::Transform {
-                                                            child_id,
-                                                            ..
-                                                        } = gr.node(tid)?
-                                                        else {
-                                                            return None;
-                                                        };
-                                                        let vox_core::scene::Node::Shape {
-                                                            models,
-                                                            ..
-                                                        } = gr.node(*child_id)?
-                                                        else {
-                                                            return None;
-                                                        };
-                                                        models.first().map(|m| m.0)
-                                                    });
-                                                    let msize = self
-                                                        .doc
-                                                        .models
-                                                        .get(pick.midx)
-                                                        .map(|m| m.size())
-                                                        .unwrap_or([1, 1, 1]);
-                                                    (mid, msize)
-                                                };
-                                                if let Some(mid) = mid {
-                                                    let mut new_tid: Option<i32> = None;
-                                                    let delta = [msize[0] as i32, 0, 0];
-                                                    self.apply_scene_op("Duplicate object", |gr| {
-                                                        new_tid = vox_core::world::duplicate_object(
-                                                            gr, tid, mid, delta,
-                                                        );
-                                                        new_tid.is_some()
-                                                    });
-                                                    if let Some(nt) = new_tid {
-                                                        self.selected_node = Some(nt);
-                                                        self.status =
-                                                            format!("duplicated as object {nt}");
-                                                    }
-                                                }
+                                                self.world_duplicate_picked(tid, pick.midx);
                                             }
                                         }
                                     }

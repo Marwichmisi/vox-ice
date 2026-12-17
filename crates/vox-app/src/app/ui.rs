@@ -2,6 +2,31 @@
 
 use super::*;
 
+/// Drag-&-drop routing (P-03): project files open directly in model
+/// mode; model files become the active pattern (and are placed in
+/// world mode). Pure helper so the routing table is unit-testable
+/// without an egui drop event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DropAction {
+    /// Open as the current project (model mode `.vox`/`.ice`).
+    OpenProject,
+    /// Load as pattern; `place` also adds a scene object (world mode).
+    LoadPattern { place: bool },
+    /// Unsupported extension.
+    Ignore,
+}
+
+pub(super) fn classify_drop(ext: &str, world_mode: bool) -> DropAction {
+    let ext = ext.to_lowercase();
+    match ext.as_str() {
+        "vox" | "ice" if !world_mode => DropAction::OpenProject,
+        "vox" | "ice" | "obj" | "png" | "jpg" | "jpeg" | "qb" | "xraw" | "slab" => {
+            DropAction::LoadPattern { place: world_mode }
+        }
+        _ => DropAction::Ignore,
+    }
+}
+
 impl eframe::App for VoxIceApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Drag & drop files.
@@ -21,12 +46,12 @@ impl eframe::App for VoxIceApp {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_lowercase();
-            match ext.as_str() {
-                "vox" | "ice" if !self.world_mode => {
+            match classify_drop(&ext, self.world_mode) {
+                DropAction::OpenProject => {
                     self.load_from(p);
                     break;
                 }
-                "vox" | "ice" | "obj" | "png" | "jpg" | "jpeg" | "qb" | "xraw" | "slab" => {
+                DropAction::LoadPattern { .. } => {
                     // Model drop: load as pattern; in world mode
                     // also place it into the scene (reference
                     // pattern preview drag & drop).
@@ -41,7 +66,7 @@ impl eframe::App for VoxIceApp {
                         });
                     }
                 }
-                _ => {
+                DropAction::Ignore => {
                     self.status = format!("drop ignored: unsupported .{ext}");
                 }
             }

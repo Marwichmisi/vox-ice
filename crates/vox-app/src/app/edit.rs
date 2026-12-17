@@ -39,6 +39,14 @@ impl VoxIceApp {
         let Some(pick) = self.pick_at(rect, pointer) else {
             return;
         };
+        self.apply_pick(pick, alt, shift, dragging);
+    }
+
+    /// Everything after the camera raycast in `pick_and_apply`:
+    /// Alt pipette, world selection, and the brush-mode dispatch
+    /// (M-02). Split at the `pick_at` boundary so the tool/shift/
+    /// pipette semantics are testable with synthetic `Pick`s.
+    pub(super) fn apply_pick(&mut self, pick: Pick, alt: bool, shift: bool, dragging: bool) {
         if alt {
             self.selected = pick.hit.index;
             self.status = format!("picked color {}", pick.hit.index);

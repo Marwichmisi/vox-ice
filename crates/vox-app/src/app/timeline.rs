@@ -4,6 +4,26 @@
 use super::*;
 
 impl VoxIceApp {
+    /// Replace Frame (A-01): overwrite the current animation frame's
+    /// model content with the selection model's, in place (same
+    /// model id, `_f` entries and frame count unchanged; undoable).
+    /// Extracted from the timeline button so it is testable headlessly.
+    pub(super) fn replace_current_frame(&mut self) -> bool {
+        let anims = vox_core::scene::parse_scene(&self.doc.raw_chunks)
+            .map(|g| vox_core::world::animation_models(&g))
+            .unwrap_or_default();
+        let Some(&(_, cur_mid)) = anims.get(self.anim_frame) else {
+            self.status = "replace frame: no current frame".into();
+            return false;
+        };
+        let Some(src) = self.doc.models.get(self.selection_model).cloned() else {
+            self.status = "replace frame: no source model".into();
+            return false;
+        };
+        self.apply_replace_model_on(cur_mid as usize, src, "Replace Frame");
+        true
+    }
+
     pub(super) fn layers_timeline_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -200,11 +220,7 @@ impl VoxIceApp {
                     }
                 }
                 if ui.button(tr_key(&self.dict, "Replace Frame")).clicked() {
-                    if let Some(&(_, cur_mid)) = anims.get(self.anim_frame) {
-                        if let Some(src0) = self.doc.models.get(self.selection_model).cloned() {
-                            self.apply_replace_model_on(cur_mid as usize, src0, "Replace Frame");
-                        }
-                    }
+                    self.replace_current_frame();
                 }
                 if ui.button(tr_key(&self.dict, "Delete Frame")).clicked() {
                     if let Some(&(fr, mid)) = anims.get(self.anim_frame) {

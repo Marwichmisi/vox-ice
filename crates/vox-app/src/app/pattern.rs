@@ -100,7 +100,11 @@ impl VoxIceApp {
                     &vox_formats::mesh::MeshOptions::default(),
                     &self.doc.palette,
                 )
-                .map(|m| (m, None))
+                // OBJ indices already address the document palette
+                // (voxelized against it), so snapshot it as the
+                // pattern source palette: match then remaps to the
+                // nearest *current* doc colour instead of refusing.
+                .map(|m| (m, Some(self.doc.palette.clone())))
                 .map_err(|e| e.to_string())
             }
             "png" | "jpg" | "jpeg" => {

@@ -299,23 +299,15 @@ pub fn paint_scene(
         &basis_graph
     };
     let b = scene_basis(cam, rect, doc, graph_ref);
-    // child node id -> (rotation, translation) of its parent transform.
+    // child node id -> world-composed (rotation, translation) of
+    // its parent transform chain (W-06: ancestor transforms apply,
+    // matching the world boolean and marquee projection).
     let mut by_child: std::collections::HashMap<i32, ([[i32; 3]; 3], [i32; 3])> =
         std::collections::HashMap::new();
     for n in &graph.nodes {
-        if let vox_core::scene::Node::Transform {
-            child_id, frames, ..
-        } = n
-        {
-            let f = frames.first();
-            by_child.insert(
-                *child_id,
-                (
-                    f.map(|f| f.rotation)
-                        .unwrap_or([[1, 0, 0], [0, 1, 0], [0, 0, 1]]),
-                    f.map(|f| f.translation).unwrap_or([0; 3]),
-                ),
-            );
+        if let vox_core::scene::Node::Transform { id, child_id, .. } = n {
+            let frame = crate::app::world_ops::world_frame_of(graph_ref, *id);
+            by_child.insert(*child_id, frame);
         }
     }
     let mut faces = Vec::new();

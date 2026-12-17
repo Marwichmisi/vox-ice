@@ -45,7 +45,7 @@ mod turntable;
 mod types;
 mod ui;
 mod world_clip;
-mod world_ops;
+pub(crate) mod world_ops;
 
 use self::types::{
     BrushMode, MarqueeMode, Mode, ObjClipboard, Pick, RegionMode, RenderShape, Tool, WorldBrush,
@@ -203,6 +203,15 @@ pub struct VoxIceApp {
     pt_vignette: f32,
     pt_aces: bool,
     pt_gamma: f32,
+    /// Thin-lens DoF radius (0 = pinhole), aperture blades
+    /// (0 = round), focus distance override (None = frame centre),
+    /// bloom threshold/strength (threshold 0 = off) — R-06 app-side
+    /// controls mirroring the CLI render-pt flags.
+    pt_dof_radius: f32,
+    pt_blades: u32,
+    pt_focus: Option<f32>,
+    pt_bloom_threshold: f32,
+    pt_bloom_strength: f32,
     pt_projection: vox_render::ProjMode,
     oidn_auto: bool,
     pt_auto_done: bool,
@@ -364,6 +373,11 @@ impl Default for VoxIceApp {
             pt_vignette: 0.0,
             pt_aces: false,
             pt_gamma: 2.2,
+            pt_dof_radius: 0.0,
+            pt_blades: 0,
+            pt_focus: None,
+            pt_bloom_threshold: 0.0,
+            pt_bloom_strength: 0.7,
             pt_projection: vox_render::ProjMode::Perspective,
             oidn_auto: false,
             pt_auto_done: false,

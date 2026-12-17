@@ -165,7 +165,15 @@ impl VoxIceApp {
             ^ (proj_disc << 47)
             ^ ((self.sun_color_v[0].to_bits() as u64) << 1)
             ^ ((self.sky_top_v[1].to_bits() as u64) << 9)
-            ^ ((self.sky_bottom_v[2].to_bits() as u64) << 25);
+            ^ ((self.sky_bottom_v[2].to_bits() as u64) << 25)
+            ^ ((self.pt_dof_radius.to_bits() as u64) << 15)
+            ^ ((self.pt_blades as u64) << 19)
+            ^ ((self.pt_bloom_threshold.to_bits() as u64) << 31)
+            ^ ((self.pt_bloom_strength.to_bits() as u64) << 39)
+            ^ (self
+                .pt_focus
+                .map(|f| (f.to_bits() as u64) ^ (1u64 << 50))
+                .unwrap_or(0));
         for (on, bit) in [
             (self.pt_aces, 3u32),
             (self.pt_ground, 4),
@@ -207,19 +215,10 @@ impl VoxIceApp {
                     size,
                     &opts,
                 );
-                let n = (self.pt_passes + 1) as f32;
                 let accum = self
                     .pt_accum
                     .get_or_insert_with(|| vec![[0.0f32; 3]; hdr.len()]);
-                if accum.len() == hdr.len() {
-                    for (i, px) in hdr.iter().enumerate() {
-                        accum[i] = [
-                            accum[i][0] + (px[0] - accum[i][0]) / n,
-                            accum[i][1] + (px[1] - accum[i][1]) / n,
-                            accum[i][2] + (px[2] - accum[i][2]) / n,
-                        ];
-                    }
-                }
+                crate::app::render_frame::accumulate_pass(accum, &hdr, self.pt_passes);
                 self.pt_passes += 1;
                 if self.pt_passes.is_multiple_of(4) || self.pt_passes >= 256 {
                     let mut display: Vec<[f32; 4]> = accum
