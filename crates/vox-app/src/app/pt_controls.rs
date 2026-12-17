@@ -155,6 +155,13 @@ impl VoxIceApp {
                 );
                 ui.add(egui::Slider::new(&mut self.pt_bloom_strength, 0.0..=2.0).text("Bloom amt"));
             });
+            // Atmosphere densities (reference `_atm`, mode 1 sky).
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::Slider::new(&mut self.pt_atm_ray_d, 0.0..=1.0).text("Atm ray"));
+                ui.add(egui::Slider::new(&mut self.pt_atm_mie_d, 0.0..=1.0).text("Atm mie"));
+                ui.add(egui::Slider::new(&mut self.pt_atm_o3_d, 0.0..=1.0).text("Atm o3"));
+                ui.add(egui::Slider::new(&mut self.pt_atm_mie_g, -0.8..=0.99).text("Atm g"));
+            });
         }
     }
 }

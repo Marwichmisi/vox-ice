@@ -250,6 +250,18 @@ enum Cmd {
         /// Horizon band color as "r,g,b".
         #[arg(long)]
         horizon_color: Option<String>,
+        /// Atmosphere Rayleigh density _ray_d (0..1, default 0.4).
+        #[arg(long, default_value_t = 0.4)]
+        atm_ray_d: f32,
+        /// Atmosphere Mie density _mie_d (0..1, default 0.4).
+        #[arg(long, default_value_t = 0.4)]
+        atm_mie_d: f32,
+        /// Atmosphere ozone density _o3_d (0..1, default 0).
+        #[arg(long, default_value_t = 0.0)]
+        atm_o3_d: f32,
+        /// Atmosphere Mie asymmetry _mie_g (default 0.85).
+        #[arg(long, default_value_t = 0.85)]
+        atm_mie_g: f32,
         /// OIDN plugin name/path (e.g. intel_oidn) run after HDR
         /// accumulation; falls back to the bilateral approximation.
         #[arg(long)]

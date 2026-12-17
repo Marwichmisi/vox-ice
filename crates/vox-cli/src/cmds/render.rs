@@ -46,6 +46,10 @@ pub(super) struct RenderPtArgs {
     pub(super) sky_bottom: Option<String>,
     pub(super) horizon: f32,
     pub(super) horizon_color: Option<String>,
+    pub(super) atm_ray_d: f32,
+    pub(super) atm_mie_d: f32,
+    pub(super) atm_o3_d: f32,
+    pub(super) atm_mie_g: f32,
     pub(super) denoise_plugin: Option<String>,
 }
 
@@ -100,6 +104,10 @@ pub(super) fn cmd_render_pt(args: RenderPtArgs) -> Result<()> {
         sky_bottom,
         horizon,
         horizon_color,
+        atm_ray_d,
+        atm_mie_d,
+        atm_o3_d,
+        atm_mie_g,
         denoise_plugin,
     } = args;
     let size = cap_photo(size);
@@ -147,6 +155,10 @@ pub(super) fn cmd_render_pt(args: RenderPtArgs) -> Result<()> {
             "atmosphere" => vox_render::SkyMode::Atmosphere,
             _ => vox_render::SkyMode::Gradient,
         },
+        atm_ray_d,
+        atm_mie_d,
+        atm_o3_d,
+        atm_mie_g,
         bounces,
         diffuse_bounces: diffuse_bounces.unwrap_or(u32::MAX),
         specular_bounces: specular_bounces.unwrap_or(u32::MAX),

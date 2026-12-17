@@ -40,6 +40,10 @@ impl VoxIceApp {
             focus_distance: self.pt_focus,
             bloom_threshold: self.pt_bloom_threshold,
             bloom_strength: self.pt_bloom_strength,
+            atm_ray_d: self.pt_atm_ray_d,
+            atm_mie_d: self.pt_atm_mie_d,
+            atm_o3_d: self.pt_atm_o3_d,
+            atm_mie_g: self.pt_atm_mie_g,
             projection: self.pt_projection,
             ibl: self.ibl_map.clone(),
             ..Default::default()

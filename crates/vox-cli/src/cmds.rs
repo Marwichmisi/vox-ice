@@ -198,6 +198,10 @@ pub(super) fn run(cmd: Cmd) -> Result<()> {
             sky_bottom,
             horizon,
             horizon_color,
+            atm_ray_d,
+            atm_mie_d,
+            atm_o3_d,
+            atm_mie_g,
             denoise_plugin,
         } => render::cmd_render_pt(render::RenderPtArgs {
             input,
@@ -237,6 +241,10 @@ pub(super) fn run(cmd: Cmd) -> Result<()> {
             sky_bottom,
             horizon,
             horizon_color,
+            atm_ray_d,
+            atm_mie_d,
+            atm_o3_d,
+            atm_mie_g,
             denoise_plugin,
         }),
         Cmd::RenderPreview {

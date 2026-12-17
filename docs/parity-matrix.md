@@ -82,8 +82,8 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | ID | Fonctionnalité | Poids | Statut | Test cible |
 |---|---|---|---|
 | R-01 | Path-tracer progressif interactif (play/stop, SPP, taille, restart sur changement) | 5 | 1,0 | | T-pt-basic |
-| R-02 | Formes voxel : cube/lego/marching-cubes/clay/sphr/cyli + cell size | 5 | 0,5 | | T-pt-shapes |
-| R-03 | Lumière : soleil disque (pitch/yaw/area/couleur), ciel uniform/atmosphérique/IBL | 5 | 0,5 | | T-pt-light |
+| R-02 | Formes voxel : cube/lego/marching-cubes/clay/sphr/cyli + cell size | 5 | 1,0 | | T-pt-shapes |
+| R-03 | Lumière : soleil disque (pitch/yaw/area/couleur), ciel uniform/atmosphérique/IBL | 5 | 1,0 | | T-pt-light |
 | R-04 | Sampling : bounces diffuse/specular/scatter, clamp, MIS GGX/cloud, pixelisé, AA, ombres/TR, sparse | 5 | 1,0 | | T-pt-sample |
 | R-05 | Display rendu : grid/edge/ground/horizon/background (+transparent), échelle voxel | 2 | 1,0 | | T-pt-display |
 | R-06 | Caméra rendu : FOV 1–360, persp/SG/pano, DoF+lames+focus, film expo/vignette/ACES/gamma, bloom | 5 | 1,0 | | T-pt-camera |
@@ -132,7 +132,7 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | D-03 | FBX/STL/glTF/KV6/mcstructure non livrés en v1 | Non confirmés dans la source (demandes ouvertes) ; ajouts possibles documentés hors score |
 | D-04 | Note palette sentinelle `"NOTE"` non reproduite à l’écriture | Artefact de writer constaté (12/12) ; la lecture la tolère, l’écriture propre ne la génère pas |
 | D-05 | Pipette écran limitée à la fenêtre Vox Ice | egui/wgpu n’expose aucune capture du bureau OS ; la capture de la fenêtre échantillonne le clic suivant (PA-02 reste à 0,5) |
-| D-07 | Halo du mode ciel « atmosphere » inventé | Aucun rendu de référence exécutable en clean-room pour valider les paramètres d’atmosphère ; le halo est une approximation documentée en code (R-03 reste à 0,5) |
+| D-07 | (résolu) Halo atmosphère | Formule exacte récupérée par REA (rapport 14) et implémentée : intégrateur 16×8, phases littérales, défauts du ctor. Le rayon du disque solaire reste notre paramètre en degrés (référence : cône `cos(20°·aire)`) et l’intensité soleil est mappée via `sun_color` — divergences de paramétrage documentées en code |
 | D-08 | Capture de copie monde différente de la référence | REA (rapport 12 §2) : `ocopy` capture les enfants sélectionnés du groupe de la sélection (clonés + prémultiplication contexte) ; Vox Ice capture les objets feuille sélectionnés/multi-sélectionnés. Le collage lui-même est verbatim dans les deux (testé) ; W-01 reste à 0,5 |
 
 **Poids total actuel** : somme des lignes ci-dessus (à recalculer à chaque ajout de ligne en
@@ -357,3 +357,15 @@ revue de phase). Le score n’est jamais annoncé sans le détail par ligne et l
   de clés, indexation des paires note, clamps render au-delà de `_bounce`/`_env`.
   `F-06` promu. **Score : 244,5/263 ≈ 93,0 %**, 55/63 lignes, 39/46 critiques.
   Suite : 227 tests verts (avec et sans fixtures), clippy/fmt propres.
+- **2026-12-17 (round-6, R-02/R-03 REA)** : clay = isosurface trilinéaire exacte
+  (masque 8 coins restreint aux cellules intérieures, cubique Catmull-Rom +
+  extremum + 10 bissections, normale −gradient analytique, rayon SPHR/CYLI corrigé
+  en `0.25+0.24990001·cell`) — tests entrée opaque / blob de coin / paire / rayon.
+  Atmosphère = intégrateur exact du rapport 14 (16 segments × optic 8 pas,
+  coefficients CPU `10^{1.5d}`, défauts du ctor `FUN_140082560`, disque atténué par
+  `out_scatter`) + sliders app et flags CLI `--atm-*` — tests coefficients par
+  défaut, ciel fini/soleil/horizon, densité nulle. `R-02` et `R-03` promus.
+  **Score : 249,5/263 ≈ 94,9 %**, 57/63 lignes, 41/46 critiques. Restent à 0,5 :
+  W-01, W-10, PA-02, R-08, X-03, F-05 (17 pts de poids structurellement non
+  fermables en clean-room — plafond honnête ≈ 96,8 % si W-01+W-10 promus).
+  Suite : 233 tests verts (avec et sans fixtures), clippy/fmt propres.

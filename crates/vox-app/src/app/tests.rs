@@ -1275,12 +1275,20 @@ fn pt_opts_reflect_dof_focus_bloom_controls() {
     app.pt_focus = Some(42.0);
     app.pt_bloom_threshold = 1.5;
     app.pt_bloom_strength = 0.9;
+    app.pt_atm_ray_d = 0.7;
+    app.pt_atm_mie_d = 0.2;
+    app.pt_atm_o3_d = 0.1;
+    app.pt_atm_mie_g = 0.5;
     let opts = app.pt_opts_for(0);
     assert_eq!(opts.dof_radius, 0.5);
     assert_eq!(opts.blades, 6);
     assert_eq!(opts.focus_distance, Some(42.0));
     assert_eq!(opts.bloom_threshold, 1.5);
     assert_eq!(opts.bloom_strength, 0.9);
+    assert_eq!(opts.atm_ray_d, 0.7);
+    assert_eq!(opts.atm_mie_d, 0.2);
+    assert_eq!(opts.atm_o3_d, 0.1);
+    assert_eq!(opts.atm_mie_g, 0.5);
 }
 
 #[test]

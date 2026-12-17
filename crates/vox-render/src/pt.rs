@@ -122,6 +122,16 @@ pub struct PtOpts {
     pub blades: u32,
     /// Focal distance along the view ray; None = distance to target.
     pub focus_distance: Option<f32>,
+    /// Atmosphere parameters (reference `_atm` settings, REA report
+    /// 14 §3.1 defaults): densities in [0,1], Mie asymmetry
+    /// `g`, and RGB scattering coefficients (bytes).
+    pub atm_ray_d: f32,
+    pub atm_mie_d: f32,
+    pub atm_o3_d: f32,
+    pub atm_mie_g: f32,
+    pub atm_ray_k: [u8; 3],
+    pub atm_mie_k: [u8; 3],
+    pub atm_o3_k: [u8; 3],
 }
 
 impl Default for PtOpts {
@@ -164,6 +174,13 @@ impl Default for PtOpts {
             transparent_bg: false,
             blades: 0,
             focus_distance: None,
+            atm_ray_d: 0.4,
+            atm_mie_d: 0.4,
+            atm_o3_d: 0.0,
+            atm_mie_g: 0.85,
+            atm_ray_k: [45, 104, 255],
+            atm_mie_k: [255, 255, 255],
+            atm_o3_k: [105, 255, 110],
         }
     }
 }

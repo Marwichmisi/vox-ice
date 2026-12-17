@@ -212,7 +212,11 @@ impl VoxIceApp {
             ^ (self
                 .pt_focus
                 .map(|f| (f.to_bits() as u64) ^ (1u64 << 50))
-                .unwrap_or(0));
+                .unwrap_or(0))
+            ^ (self.pt_atm_ray_d.to_bits() as u64).rotate_left(52)
+            ^ (self.pt_atm_mie_d.to_bits() as u64).rotate_left(53)
+            ^ (self.pt_atm_o3_d.to_bits() as u64).rotate_left(54)
+            ^ (self.pt_atm_mie_g.to_bits() as u64).rotate_left(55);
         for (on, bit) in [
             (self.pt_aces, 3u32),
             (self.pt_ground, 4),
