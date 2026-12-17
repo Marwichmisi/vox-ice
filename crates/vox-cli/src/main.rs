@@ -19,6 +19,8 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+// One-shot CLI dispatch: variant size asymmetry is harmless here.
+#[allow(clippy::large_enum_variant)]
 enum Cmd {
     /// Summarize a .vox or .ice project.
     Inspect { path: PathBuf },

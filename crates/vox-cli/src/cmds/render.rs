@@ -253,19 +253,6 @@ pub(super) fn cmd_render_preview(input: PathBuf, output: PathBuf, size: u32) -> 
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn photo_size_capped_at_12000() {
-        assert_eq!(cap_photo(256), 256);
-        assert_eq!(cap_photo(12000), 12000);
-        assert_eq!(cap_photo(20000), 12000);
-        assert_eq!(cap_photo(0), 1);
-    }
-}
-
 fn parse_rgb(s: &Option<String>, default: [f32; 3]) -> Result<[f32; 3]> {
     let Some(s) = s else { return Ok(default) };
     let parts: Vec<f32> = s
@@ -277,4 +264,17 @@ fn parse_rgb(s: &Option<String>, default: [f32; 3]) -> Result<[f32; 3]> {
         anyhow::bail!("invalid RGB triple '{s}' (expected exactly 3 values)");
     }
     Ok([parts[0], parts[1], parts[2]])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn photo_size_capped_at_12000() {
+        assert_eq!(cap_photo(256), 256);
+        assert_eq!(cap_photo(12000), 12000);
+        assert_eq!(cap_photo(20000), 12000);
+        assert_eq!(cap_photo(0), 1);
+    }
 }
