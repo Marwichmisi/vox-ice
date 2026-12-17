@@ -71,6 +71,15 @@ impl VoxIceApp {
             }
         });
         ui.horizontal_wrapped(|ui| {
+            if ui.button(tr_key(&self.dict, "Copy Object")).clicked() {
+                self.world_copy_object(true);
+            }
+            if ui.button(tr_key(&self.dict, "Paste Object")).clicked() {
+                self.world_paste_object();
+            }
+            if ui.button(tr_key(&self.dict, "Cut Object")).clicked() {
+                self.world_cut_object();
+            }
             if ui.button(tr_key(&self.dict, "Duplicate")).clicked() {
                 if let Some(tid) = self.selected_node {
                     // Source model id from the shape this transform points to.

@@ -1,8 +1,6 @@
 # Vox Ice UI dictionary (reference "key"="value" format).
 # Empty values fall back to the key itself; fill in translations as needed.
 # Generated from the tr_key() call sites in crates/vox-app/src/app/.
-"(PT ignores render shapes — raycast only)"=""
-"1/2 prev/next color · Ctrl+Z/Y undo/redo · Ctrl+S save · F2 mode"=""
 "2D brush shape"=""
 "8-neighbour"=""
 ">"=""
@@ -29,7 +27,6 @@
 "Brush"=""
 "Brush mode:"=""
 "Camera"=""
-"Camera: right-drag orbit · wheel zoom · WASDQE pan"=""
 "Center XZ"=""
 "Centre:"=""
 "Circle"=""
@@ -41,10 +38,11 @@
 "Connected"=""
 "Constant"=""
 "Copy Material"=""
+"Copy Object"=""
 "Copy Transform"=""
 "Create Pattern from Selection"=""
-"Ctrl swap · Ctrl+Alt gradient · Alt screen pick"=""
 "Cube"=""
+"Cut Object"=""
 "Cylinder"=""
 "Delete"=""
 "Delete File"=""
@@ -121,6 +119,7 @@
 "Palette"=""
 "Pano"=""
 "Paste Material"=""
+"Paste Object"=""
 "Paste Transform"=""
 "Path Trace"=""
 "Path:"=""
