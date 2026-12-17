@@ -121,6 +121,9 @@ impl VoxIceApp {
                     if let Some(c) = &self.turntable_cancel {
                         c.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
+                    if let Some(c) = &self.anim_cancel {
+                        c.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     self.status = "task stopped".into();
                 }
                 Some("play") => {
@@ -176,38 +179,49 @@ impl VoxIceApp {
                     }
                 }
                 Some("anim") => {
-                    // Render every animation frame to export/anim_NN.png
-                    // (same loop as the Render tab button).
+                    // Synchronous anim render via the shared job
+                    // runner (R-07); the Render tab button uses the
+                    // same runner on a cancellable background thread.
                     let anims = vox_core::scene::parse_scene(&self.doc.raw_chunks)
                         .map(|g| vox_core::world::animation_models(&g))
                         .unwrap_or_default();
                     if anims.is_empty() {
                         self.status = "task anim: no animation frames".into();
                     } else {
-                        let size = 256u32.min(self.prefs.render_buffer.max(64));
-                        let mut written = 0usize;
-                        for (pos, (fr, mid)) in anims.iter().enumerate() {
-                            if let Some((lo, hi)) = self.anim_range {
-                                if pos < lo || pos > hi {
-                                    continue;
-                                }
-                            }
-                            if let Some(m) = self.doc.models.get(*mid as usize) {
-                                let f = self.render_current_frame(m, size, 0);
-                                let p = std::path::PathBuf::from(format!(
-                                    "{}/anim_{fr:02}.png",
-                                    self.prefs.export_dir
-                                ));
-                                if let Some(img) =
-                                    image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone())
-                                {
-                                    let _ = std::fs::create_dir_all(&self.prefs.export_dir);
-                                    if img.save(&p).is_ok() {
-                                        written += 1;
-                                    }
-                                }
-                            }
-                        }
+                        let frames: Vec<(i32, Model)> = anims
+                            .iter()
+                            .enumerate()
+                            .filter(|(pos, _)| match self.anim_range {
+                                Some((lo, hi)) => *pos >= lo && *pos <= hi,
+                                None => true,
+                            })
+                            .filter_map(|(_, (fr, mid))| {
+                                self.doc
+                                    .models
+                                    .get(*mid as usize)
+                                    .cloned()
+                                    .map(|m| (*fr, m))
+                            })
+                            .collect();
+                        let job = super::turntable_job::AnimJob {
+                            frames,
+                            palette: self.doc.palette.clone(),
+                            materials: self.doc.materials.clone(),
+                            shape: self.render_shape,
+                            pt_opts: if self.render_pt {
+                                Some(self.pt_opts_for(0))
+                            } else {
+                                None
+                            },
+                            pt_edge: self.pt_edge,
+                            size: 256u32.min(self.prefs.render_buffer.max(64)),
+                            ambient: self.prefs.ambient,
+                            cell_size: self.cell_size,
+                            lego_inset: self.lego_inset,
+                            export_dir: self.prefs.export_dir.clone(),
+                        };
+                        let cancel = std::sync::atomic::AtomicBool::new(false);
+                        let written = super::turntable_job::run_anim_job(&job, &cancel);
                         self.status = format!("task anim: wrote {written} frame(s)");
                     }
                 }

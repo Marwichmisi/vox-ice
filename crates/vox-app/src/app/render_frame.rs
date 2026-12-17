@@ -52,99 +52,23 @@ impl VoxIceApp {
         size: u32,
         seed: u64,
     ) -> vox_render::Frame {
-        let cam = vox_render::raycast::frame_camera(model, 45.0, 35.0, 50.0);
-        if self.render_pt {
-            let opts = self.pt_opts_for(seed);
-            let mut frame = vox_render::render_path(
-                model,
-                &self.doc.palette,
-                &self.doc.materials,
-                &cam,
-                size,
-                size,
-                &opts,
-            );
-            if self.pt_edge {
-                edge_darken(&mut frame);
-            }
-            return frame;
-        }
-        match self.render_shape {
-            RenderShape::Cube => vox_render::render_model(
-                model,
-                &self.doc.palette,
-                &cam,
-                size,
-                size,
-                &vox_render::raycast::RenderOpts {
-                    ambient: self.prefs.ambient,
-                    cell_size: self.cell_size,
-                    ..Default::default()
-                },
-            ),
-            RenderShape::Lego => {
-                let opts = vox_render::raycast::RenderOpts {
-                    cell_inset: self.lego_inset,
-                    ..Default::default()
-                };
-                vox_render::render_model(model, &self.doc.palette, &cam, size, size, &opts)
-            }
-            RenderShape::MarchingCubes => {
-                let mopts = vox_formats::mesh::MeshOptions {
-                    y_up: false,
-                    ..Default::default()
-                };
-                let mesh = vox_formats::mc::marching_cubes(model, &self.doc.palette, &mopts);
-                vox_render::raster::render_mesh(
-                    &mesh.verts,
-                    &mesh.faces,
-                    &cam,
-                    size,
-                    size,
-                    [-0.45, -0.35, 0.82],
-                    0.3,
-                )
-            }
-            RenderShape::Sphere => vox_render::sdf::render_sdf(
-                model,
-                &self.doc.palette,
-                &cam,
-                size,
-                size,
-                &vox_render::raycast::RenderOpts {
-                    ambient: self.prefs.ambient,
-                    cell_size: self.cell_size,
-                    ..Default::default()
-                },
-                vox_render::sdf::SdfShape::Sphere,
-            ),
-            RenderShape::Cylinder => vox_render::sdf::render_sdf(
-                model,
-                &self.doc.palette,
-                &cam,
-                size,
-                size,
-                &vox_render::raycast::RenderOpts {
-                    ambient: self.prefs.ambient,
-                    cell_size: self.cell_size,
-                    ..Default::default()
-                },
-                vox_render::sdf::SdfShape::Cylinder,
-            ),
-            RenderShape::Clay => vox_render::sdf::render_sdf(
-                model,
-                &self.doc.palette,
-                &cam,
-                size,
-                size,
-                &vox_render::raycast::RenderOpts {
-                    ambient: self.prefs.ambient,
-                    cell_size: self.cell_size,
-                    ..Default::default()
-                },
-                vox_render::sdf::SdfShape::Clay,
-            ),
-        }
+        let pt_opts = if self.render_pt {
+            Some(self.pt_opts_for(seed))
+        } else {
+            None
+        };
+        render_frame_snapshot(FrameSnapshot {
+            model,
+            palette: &self.doc.palette,
+            materials: &self.doc.materials,
+            shape: self.render_shape,
+            pt_opts: pt_opts.as_ref(),
+            pt_edge: self.pt_edge,
+            size,
+            ambient: self.prefs.ambient,
+            cell_size: self.cell_size,
+            lego_inset: self.lego_inset,
+        })
     }
 
     pub(super) fn save_frame_png(
@@ -236,5 +160,111 @@ pub(super) fn clamp_lobe(v: i32) -> u32 {
         u32::MAX
     } else {
         v.min(64) as u32
+    }
+}
+
+/// Render one frame from an owned snapshot (no `&VoxIceApp`):
+/// shared by the interactive path and background batch jobs
+/// (turntable/anim threads) so both produce identical frames.
+/// Parameters for [`render_frame_snapshot`] (bundled to keep call
+/// sites readable across the interactive and background paths).
+pub(super) struct FrameSnapshot<'a> {
+    pub model: &'a Model,
+    pub palette: &'a vox_core::Palette,
+    pub materials: &'a vox_core::material::Materials,
+    pub shape: RenderShape,
+    pub pt_opts: Option<&'a vox_render::PtOpts>,
+    pub pt_edge: bool,
+    pub size: u32,
+    pub ambient: f32,
+    pub cell_size: f32,
+    pub lego_inset: f32,
+}
+
+pub(super) fn render_frame_snapshot(snap: FrameSnapshot<'_>) -> vox_render::Frame {
+    let FrameSnapshot {
+        model,
+        palette,
+        materials,
+        shape,
+        pt_opts,
+        pt_edge,
+        size,
+        ambient,
+        cell_size,
+        lego_inset,
+    } = snap;
+    let cam = vox_render::raycast::frame_camera(model, 45.0, 35.0, 50.0);
+    if let Some(opts) = pt_opts {
+        let mut frame = vox_render::render_path(model, palette, materials, &cam, size, size, opts);
+        if pt_edge {
+            edge_darken(&mut frame);
+        }
+        return frame;
+    }
+    let ray_opts = |inset: f32| vox_render::raycast::RenderOpts {
+        ambient,
+        cell_size,
+        cell_inset: inset,
+        ..Default::default()
+    };
+    match shape {
+        RenderShape::Cube => {
+            vox_render::render_model(model, palette, &cam, size, size, &ray_opts(0.0))
+        }
+        RenderShape::Lego => vox_render::render_model(
+            model,
+            palette,
+            &cam,
+            size,
+            size,
+            &vox_render::raycast::RenderOpts {
+                cell_inset: lego_inset,
+                ..Default::default()
+            },
+        ),
+        RenderShape::MarchingCubes => {
+            let mopts = vox_formats::mesh::MeshOptions {
+                y_up: false,
+                ..Default::default()
+            };
+            let mesh = vox_formats::mc::marching_cubes(model, palette, &mopts);
+            vox_render::raster::render_mesh(
+                &mesh.verts,
+                &mesh.faces,
+                &cam,
+                size,
+                size,
+                [-0.45, -0.35, 0.82],
+                0.3,
+            )
+        }
+        RenderShape::Sphere => vox_render::sdf::render_sdf(
+            model,
+            palette,
+            &cam,
+            size,
+            size,
+            &ray_opts(0.0),
+            vox_render::sdf::SdfShape::Sphere,
+        ),
+        RenderShape::Cylinder => vox_render::sdf::render_sdf(
+            model,
+            palette,
+            &cam,
+            size,
+            size,
+            &ray_opts(0.0),
+            vox_render::sdf::SdfShape::Cylinder,
+        ),
+        RenderShape::Clay => vox_render::sdf::render_sdf(
+            model,
+            palette,
+            &cam,
+            size,
+            size,
+            &ray_opts(0.0),
+            vox_render::sdf::SdfShape::Clay,
+        ),
     }
 }

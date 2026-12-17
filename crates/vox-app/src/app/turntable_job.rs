@@ -134,3 +134,71 @@ pub(super) fn spawn_turntable_job(
         }
     });
 }
+
+/// Owned snapshot for a Render Anim batch (R-07): frame models in
+/// `_f` order, rendered through `render_frame_snapshot` so the
+/// background thread produces exactly the interactive frames.
+pub(super) struct AnimJob {
+    pub frames: Vec<(i32, Model)>,
+    pub palette: Palette,
+    pub materials: Vec<Material>,
+    pub shape: super::RenderShape,
+    pub pt_opts: Option<vox_render::PtOpts>,
+    pub pt_edge: bool,
+    pub size: u32,
+    pub ambient: f32,
+    pub cell_size: f32,
+    pub lego_inset: f32,
+    pub export_dir: String,
+}
+
+/// Render every frame to `anim_<f>.png`, checking `cancel`
+/// before each frame. Returns frames written (partial on cancel).
+pub(super) fn run_anim_job(job: &AnimJob, cancel: &AtomicBool) -> usize {
+    let mut written = 0usize;
+    for (fr, model) in &job.frames {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let f = super::render_frame::render_frame_snapshot(super::render_frame::FrameSnapshot {
+            model,
+            palette: &job.palette,
+            materials: &job.materials,
+            shape: job.shape,
+            pt_opts: job.pt_opts.as_ref(),
+            pt_edge: job.pt_edge,
+            size: job.size,
+            ambient: job.ambient,
+            cell_size: job.cell_size,
+            lego_inset: job.lego_inset,
+        });
+        let p = std::path::PathBuf::from(format!("{}/anim_{fr:02}.png", job.export_dir));
+        if let Some(img) = image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone()) {
+            let _ = std::fs::create_dir_all(&job.export_dir);
+            if img.save(&p).is_ok() {
+                written += 1;
+            }
+        }
+    }
+    written
+}
+
+/// Spawn an anim batch on a worker thread with progress reporting
+/// ("running" -> "done:<n>" / "cancelled:<n>").
+pub(super) fn spawn_anim_job(
+    job: AnimJob,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<std::sync::Mutex<String>>,
+) {
+    std::thread::spawn(move || {
+        let written = run_anim_job(&job, &cancel);
+        let state = if cancel.load(Ordering::Relaxed) {
+            format!("cancelled:{written}")
+        } else {
+            format!("done:{written}")
+        };
+        if let Ok(mut p) = progress.lock() {
+            *p = state;
+        }
+    });
+}

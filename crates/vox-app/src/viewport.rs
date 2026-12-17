@@ -36,6 +36,83 @@ fn neighbor(model: &Model, x: i32, y: i32, z: i32) -> u8 {
 
 type Face = (f32, [Pos2; 4], Color32);
 
+/// Pure per-face shade factor (M-11 display toggles): constant
+/// shading overrides the lambert term; AO darkens by occupied
+/// 26-neighbourhood (excluding the culled outward neighbour);
+/// shadow marches toward the light in voxel space. Extracted
+/// from `collect_faces` so each toggle is unit-testable.
+/// Parameters for [`face_shade`] (bundled; see its doc).
+pub(crate) struct FaceShade<'a> {
+    pub model: &'a Model,
+    pub cell: [i32; 3],
+    pub delta: [i32; 3],
+    pub ndl: f32,
+    pub light_local: [f32; 3],
+    pub popts: &'a PaintOpts,
+}
+
+pub(crate) fn face_shade(q: FaceShade<'_>) -> f32 {
+    let FaceShade {
+        model,
+        cell: [x, y, z],
+        delta,
+        ndl,
+        light_local,
+        popts,
+    } = q;
+    let mut f = if popts.constant_shading {
+        1.0
+    } else {
+        0.32 + 0.68 * ndl
+    };
+    if popts.ao {
+        let mut occ = 0;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if (dx, dy, dz) == (0, 0, 0) || [dx, dy, dz] == delta {
+                        continue;
+                    }
+                    if neighbor(model, x + dx, y + dy, z + dz) != 0 {
+                        occ += 1;
+                    }
+                }
+            }
+        }
+        f *= (1.0 - 0.07 * occ as f32).max(0.35);
+    }
+    if popts.shadow {
+        let origin = [
+            x as f32 + 0.5 + delta[0] as f32 * 0.5,
+            y as f32 + 0.5 + delta[1] as f32 * 0.5,
+            z as f32 + 0.5 + delta[2] as f32 * 0.5,
+        ];
+        let mut t = 1.5f32;
+        let mut shadowed = false;
+        while t <= 24.0 {
+            let p = [
+                origin[0] + light_local[0] * t,
+                origin[1] + light_local[1] * t,
+                origin[2] + light_local[2] * t,
+            ];
+            let (gx, gy, gz) = (
+                p[0].floor() as i32,
+                p[1].floor() as i32,
+                p[2].floor() as i32,
+            );
+            if (gx, gy, gz) != (x, y, z) && neighbor(model, gx, gy, gz) != 0 {
+                shadowed = true;
+                break;
+            }
+            t += 0.5;
+        }
+        if shadowed {
+            f *= 0.45;
+        }
+    }
+    f
+}
+
 /// Per-shape paint context (rotation, translation, display options).
 struct FaceCtx<'a> {
     rot: &'a [[i32; 3]; 3],
@@ -92,61 +169,14 @@ fn collect_faces(
             let n_world = apply([delta[0] as f32, delta[1] as f32, delta[2] as f32]);
             let n_off = sub(n_world, apply([0.0; 3]));
             let ndl = dot(norm(n_off), light).max(0.0);
-            let mut f = if popts.constant_shading {
-                1.0
-            } else {
-                0.32 + 0.68 * ndl
-            };
-            if popts.ao {
-                // Ambient occlusion: occupied neighbours around the
-                // voxel (excluding the culled outward neighbour)
-                // darken the face.
-                let mut occ = 0;
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in -1..=1 {
-                            if (dx, dy, dz) == (0, 0, 0) || [dx, dy, dz] == delta {
-                                continue;
-                            }
-                            if neighbor(model, x + dx, y + dy, z + dz) != 0 {
-                                occ += 1;
-                            }
-                        }
-                    }
-                }
-                f *= (1.0 - 0.07 * occ as f32).max(0.35);
-            }
-            if popts.shadow {
-                // March from the face toward the light in voxel
-                // space; any occupied voxel in the way shadows it.
-                let origin = [
-                    x as f32 + 0.5 + delta[0] as f32 * 0.5,
-                    y as f32 + 0.5 + delta[1] as f32 * 0.5,
-                    z as f32 + 0.5 + delta[2] as f32 * 0.5,
-                ];
-                let mut t = 1.5f32;
-                let mut shadowed = false;
-                while t <= 24.0 {
-                    let p = [
-                        origin[0] + light_local[0] * t,
-                        origin[1] + light_local[1] * t,
-                        origin[2] + light_local[2] * t,
-                    ];
-                    let (gx, gy, gz) = (
-                        p[0].floor() as i32,
-                        p[1].floor() as i32,
-                        p[2].floor() as i32,
-                    );
-                    if (gx, gy, gz) != (x, y, z) && neighbor(model, gx, gy, gz) != 0 {
-                        shadowed = true;
-                        break;
-                    }
-                    t += 0.5;
-                }
-                if shadowed {
-                    f *= 0.45;
-                }
-            }
+            let mut f = face_shade(FaceShade {
+                model,
+                cell: [x, y, z],
+                delta,
+                ndl,
+                light_local,
+                popts,
+            });
             f *= ctx.dim;
             let shade = |c: u8| (c as f32 * f).round().clamp(0.0, 255.0) as u8;
             let mut color = Color32::from_rgb(shade(base.r), shade(base.g), shade(base.b));
@@ -357,4 +387,73 @@ pub fn paint_scene(
     }
     draw_faces(ui, rect, faces, popts);
     draw_overlays(ui, rect, &b, first.size(), popts);
+}
+
+#[cfg(test)]
+mod shade_tests {
+    use super::*;
+
+    fn opts() -> PaintOpts {
+        PaintOpts::default()
+    }
+
+    fn shade(m: &Model, ndl: f32, popts: &PaintOpts) -> f32 {
+        face_shade(FaceShade {
+            model: m,
+            cell: [1, 1, 1],
+            delta: [0, 0, 1],
+            ndl,
+            light_local: [0.0, 0.0, 1.0],
+            popts,
+        })
+    }
+
+    #[test]
+    fn constant_shading_overrides_lambert() {
+        let mut m = Model::new([3, 3, 3]).unwrap();
+        m.set(1, 1, 1, 1).unwrap();
+        let lit = shade(&m, 0.0, &opts());
+        assert!((lit - 0.32).abs() < 1e-6, "ndl=0 lambert floor: {lit}");
+        let mut c = opts();
+        c.constant_shading = true;
+        assert_eq!(shade(&m, 0.0, &c), 1.0);
+        let top = shade(&m, 1.0, &opts());
+        assert!((top - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ao_darkens_with_occupied_neighbours() {
+        let mut m = Model::new([3, 3, 3]).unwrap();
+        m.set(1, 1, 1, 1).unwrap();
+        let base = shade(&m, 1.0, &opts());
+        let mut ao = opts();
+        ao.ao = true;
+        assert_eq!(shade(&m, 1.0, &ao), base, "isolated voxel: no AO occlusion");
+        m.set(0, 1, 1, 1).unwrap();
+        m.set(2, 1, 1, 1).unwrap();
+        let dark = shade(&m, 1.0, &ao);
+        assert!(
+            dark < base * 0.95,
+            "2 neighbours darken ~14%: {dark} vs {base}"
+        );
+        assert!((dark - base * 0.86).abs() < 1e-5);
+    }
+
+    #[test]
+    fn shadow_march_darkens_occluded_face() {
+        let mut m = Model::new([3, 3, 6]).unwrap();
+        m.set(1, 1, 1, 1).unwrap();
+        m.set(1, 1, 4, 1).unwrap(); // blocker above, light from +Z
+        let mut sh = opts();
+        sh.shadow = true;
+        let occ = shade(&m, 1.0, &sh);
+        assert!((occ - 0.45).abs() < 1e-6, "shadowed face x0.45: {occ}");
+        let mut m2 = Model::new([3, 3, 6]).unwrap();
+        m2.set(1, 1, 1, 1).unwrap();
+        let clear = shade(&m2, 1.0, &sh);
+        assert!(
+            (clear - 1.0).abs() < 1e-6,
+            "unoccluded face unshadowed: {clear}"
+        );
+    }
 }

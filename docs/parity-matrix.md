@@ -44,7 +44,7 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | M-08 | Transforms modèle : rot90/flip/loop/scale/shear/rot/repeat + gizmo xform (move/scale/wrap/rotate) | 5 | 1,0 | | T-model-xform |
 | M-09 | Modify : mir/dia, prim(elli/cyli/pyra/cone), maze, noise, fractal, flood hull/fill, mask, tex | 5 | 1,0 | | T-model-modify |
 | M-10 | Resize modèle (`size`, shrink/fit) | 2 | 1,0 | | T-model-resize |
-| M-11 | Display modèle : edge/frame/grid/bg-objects/wireframe/shadow/AO/constant/fade + couleurs | 2 | 0,5 | | T-display |
+| M-11 | Display modèle : edge/frame/grid/bg-objects/wireframe/shadow/AO/constant/fade + couleurs | 2 | 1,0 | | T-display |
 
 ### Éditeur monde (critique)
 | ID | Fonctionnalité | Poids | Statut | Test cible |
@@ -87,7 +87,7 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | R-04 | Sampling : bounces diffuse/specular/scatter, clamp, MIS GGX/cloud, pixelisé, AA, ombres/TR, sparse | 5 | 1,0 | | T-pt-sample |
 | R-05 | Display rendu : grid/edge/ground/horizon/background (+transparent), échelle voxel | 2 | 1,0 | | T-pt-display |
 | R-06 | Caméra rendu : FOV 1–360, persp/SG/pano, DoF+lames+focus, film expo/vignette/ACES/gamma, bloom | 5 | 1,0 | | T-pt-camera |
-| R-07 | Image : Photo ≤12000², Turntable (frames/angle/motion blur), Anim (plage), tâche stop | 5 | 0,5 | | T-pt-image |
+| R-07 | Image : Photo ≤12000², Turntable (frames/angle/motion blur), Anim (plage), tâche stop | 5 | 1,0 | | T-pt-image |
 | R-08 | Denoise OIDN (auto par frame en 0.99.7.1, fenêtre avant/après, save) | 2 | 0,5 | | T-pt-denoise |
 
 ### Animation
@@ -338,3 +338,10 @@ revue de phase). Le score n’est jamais annoncé sans le détail par ligne et l
   de position pointeur), turntable en thread annulable (R-07 — la boucle Render Anim
   reste synchrone). **Score : 238,5/263 ≈ 90,7 %**, 52/63 lignes, 37/46 critiques.
   Suite : 216 tests verts, clippy/fmt propres.
+- **2026-12-17 (suite round-4, R-07/M-11)** : Fresnel exacte et pdfs discrets
+  verre (promotion `R-04` au tour précédent). Turntable **et** Render Anim en jobs de
+  fond annulables (`task stop` effectif, runners testés en annulation pré-positionnée) ;
+  `R-07` promu. `face_shade` pur extrait du painter (constant/AO/shadow testés) ;
+  `M-11` promu. Placement drop au pointeur hover (W-10 reste 0,5 : l’event egui ne
+  porte pas de coordonnées de drop natives). **Score : 242,0/263 ≈ 92,0 %**,
+  54/63 lignes, 38/46 critiques. Suite : 220 tests verts.

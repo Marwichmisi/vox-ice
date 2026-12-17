@@ -29,6 +29,8 @@ pub(super) fn classify_drop(ext: &str, world_mode: bool) -> DropAction {
 
 impl eframe::App for VoxIceApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Track hover pointer for drop placement (events carry none).
+        self.last_pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
         // Drag & drop files.
         let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
             i.raw
@@ -62,11 +64,18 @@ impl eframe::App for VoxIceApp {
                         let mid = self.pattern_model as i32;
                         let layer = self.selected_layer;
                         // egui drop events carry no pointer position:
-                        // place at the centre ground point of the
-                        // last viewport frame (fallback origin).
+                        // place at the last hover point's ground cell
+                        // (inside the viewport), else its centre,
+                        // else the origin.
                         let trans = self
                             .last_central_rect
-                            .and_then(|r| self.ray_at(r, r.center()))
+                            .and_then(|r| {
+                                let pos = self
+                                    .last_pointer_pos
+                                    .filter(|p| r.contains(*p))
+                                    .unwrap_or_else(|| r.center());
+                                self.ray_at(r, pos)
+                            })
                             .and_then(|(o, d)| Self::ground_point(o, d))
                             .unwrap_or([0, 0, 0]);
                         self.apply_scene_op("Drop model into scene", |gr| {

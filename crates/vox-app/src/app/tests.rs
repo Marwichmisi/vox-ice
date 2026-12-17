@@ -1683,3 +1683,34 @@ fn ground_point_hits_plane_and_rejects_horizon() {
     // Below plane looking down: t negative -> None.
     assert_eq!(gp([0.0, 0.0, -3.0], [0.0, 0.0, -1.0]), None);
 }
+
+#[test]
+fn anim_job_honours_cancellation() {
+    use super::turntable_job::{run_anim_job, AnimJob};
+    use std::sync::atomic::AtomicBool;
+    let dir = std::env::temp_dir().join(format!("voxice-animjob-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut m = Model::new([2, 2, 2]).unwrap();
+    m.set(0, 0, 0, 1).unwrap();
+    let job = AnimJob {
+        frames: vec![(0, m.clone()), (1, m)],
+        palette: vox_core::Palette::default(),
+        materials: vox_core::material::default_materials(),
+        shape: RenderShape::Cube,
+        pt_opts: None,
+        pt_edge: false,
+        size: 64,
+        ambient: 0.3,
+        cell_size: 1.0,
+        lego_inset: 0.0,
+        export_dir: dir.to_string_lossy().into_owned(),
+    };
+    let cancelled = AtomicBool::new(true);
+    assert_eq!(run_anim_job(&job, &cancelled), 0);
+    assert!(!dir.join("anim_00.png").exists());
+    let live = AtomicBool::new(false);
+    assert_eq!(run_anim_job(&job, &live), 2);
+    assert!(dir.join("anim_00.png").is_file() && dir.join("anim_01.png").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}

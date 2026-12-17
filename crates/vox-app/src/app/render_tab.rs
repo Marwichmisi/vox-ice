@@ -84,38 +84,77 @@ impl VoxIceApp {
                 }
             }
             self.turntable_panel(ui);
-            if ui.button(tr_key(&self.dict, "Render Anim")).clicked() {
+            // Background anim render (R-07): poll completion, then
+            // Stop while running / spawn on click.
+            if self.anim_cancel.is_some() {
+                if let Ok(state) = self.anim_progress.lock() {
+                    if state.starts_with("done:") || state.starts_with("cancelled:") {
+                        let done_state = state.clone();
+                        drop(state);
+                        self.status = format!("anim render: {done_state}");
+                        self.anim_cancel = None;
+                    }
+                }
+            }
+            if self.anim_cancel.is_some() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
+                if ui.button(tr_key(&self.dict, "Stop Anim Render")).clicked() {
+                    if let Some(c) = &self.anim_cancel {
+                        c.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    self.status = "anim render: cancelling…".into();
+                }
+            } else if ui.button(tr_key(&self.dict, "Render Anim")).clicked() {
                 let anims = vox_core::scene::parse_scene(&self.doc.raw_chunks)
                     .map(|g| vox_core::world::animation_models(&g))
                     .unwrap_or_default();
                 if anims.is_empty() {
                     self.status = "anim render: no animation frames".into();
                 } else {
-                    let snap_size = 256u32.min(self.prefs.render_buffer.max(64));
-                    let mut written = 0usize;
-                    for (pos, (fr, mid)) in anims.iter().enumerate() {
-                        if let Some((lo, hi)) = self.anim_range {
-                            if pos < lo || pos > hi {
-                                continue;
-                            }
-                        }
-                        if let Some(m) = self.doc.models.get(*mid as usize) {
-                            let f = self.render_current_frame(m, snap_size, 0);
-                            let p = std::path::PathBuf::from(format!(
-                                "{}/anim_{fr:02}.png",
-                                self.prefs.export_dir
-                            ));
-                            if let Some(img) =
-                                image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone())
-                            {
-                                let _ = std::fs::create_dir_all(&self.prefs.export_dir);
-                                if img.save(&p).is_ok() {
-                                    written += 1;
-                                }
-                            }
-                        }
+                    let frames: Vec<(i32, Model)> = anims
+                        .iter()
+                        .enumerate()
+                        .filter(|(pos, _)| match self.anim_range {
+                            Some((lo, hi)) => *pos >= lo && *pos <= hi,
+                            None => true,
+                        })
+                        .filter_map(|(_, (fr, mid))| {
+                            self.doc
+                                .models
+                                .get(*mid as usize)
+                                .cloned()
+                                .map(|m| (*fr, m))
+                        })
+                        .collect();
+                    let job = super::turntable_job::AnimJob {
+                        frames,
+                        palette: self.doc.palette.clone(),
+                        materials: self.doc.materials.clone(),
+                        shape: self.render_shape,
+                        pt_opts: if self.render_pt {
+                            Some(self.pt_opts_for(0))
+                        } else {
+                            None
+                        },
+                        pt_edge: self.pt_edge,
+                        size: 256u32.min(self.prefs.render_buffer.max(64)),
+                        ambient: self.prefs.ambient,
+                        cell_size: self.cell_size,
+                        lego_inset: self.lego_inset,
+                        export_dir: self.prefs.export_dir.clone(),
+                    };
+                    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    if let Ok(mut prog) = self.anim_progress.lock() {
+                        *prog = "running".into();
                     }
-                    self.status = format!("anim render: wrote {written} frame(s)");
+                    super::turntable_job::spawn_anim_job(
+                        job,
+                        cancel.clone(),
+                        self.anim_progress.clone(),
+                    );
+                    self.anim_cancel = Some(cancel);
+                    self.status = "anim render: running in background".into();
                 }
             }
         });

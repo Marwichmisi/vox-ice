@@ -218,3 +218,4 @@
 "denoise save writes the After frame shown here"=""
 "Stop Turntable"=""
 "Turntable running…"=""
+"Stop Anim Render"=""
