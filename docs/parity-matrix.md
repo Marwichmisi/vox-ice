@@ -24,58 +24,58 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 ### Projet & fichiers (critique sauf mention)
 | ID | Fonctionnalité | Poids | Statut | Test cible |
 |---|---|---|---|
-| P-01 | Nouveau / dupliquer / supprimer (trash) projet | 5 | 0,5 | | T-projet |
-| P-02 | Ouvrir / enregistrer / enregistrer-sous (Ctrl+O/S/Shift+S, Ctrl+P/Shift+P) | 5 | 0,5 | | T-projet |
+| P-01 | Nouveau / dupliquer / supprimer (trash) projet | 5 | 1,0 | | T-projet |
+| P-02 | Ouvrir / enregistrer / enregistrer-sous (Ctrl+O/S/Shift+S, Ctrl+P/Shift+P) | 5 | 1,0 | | T-projet |
 | P-03 | Drag & drop : ouvrir / importer projet / importer modèle | 2 | 0,5 | | T-drop |
-| P-04 | Liste projets du workspace (`$/vox`) | 2 | 0,5 | | T-projet |
+| P-04 | Liste projets du workspace (`$/vox`) | 2 | 1,0 | | T-projet |
 | P-05 | Sauvegarde auto + récupération après plantage (amélioration S1) | 2 | 0,5 | | T-autosave |
 | P-06 | Undo/redo global (Ctrl+Z/Y/Shift+Z, boutons, ≥ parité profondeur) | 5 | 1,0 | | T-undo |
 
 ### Éditeur modèle (critique)
 | ID | Fonctionnalité | Poids | Statut | Test cible |
 |---|---|---|---|
-| M-01 | Modes vox/face/box/geo(line,square,circle)/code/pattern + raccourcis V/F/B/L/C/P | 5 | 0,5 | | T-brush-modes |
+| M-01 | Modes vox/face/box/geo(line,square,circle)/code/pattern + raccourcis V/F/B/L/C/P | 5 | 1,0 | | T-brush-modes |
 | M-02 | Types attach/erase/paint + temporaires Maj, pipette Alt | 5 | 0,5 | | T-brush-types |
-| M-03 | Tailles de brosse (1–64 vox, cube/sphere, 2D/3D) +/- et Ctrl+Alt+drag | 2 | 0,5 | | T-brush-size |
-| M-04 | Mirror XYZ + Axis XYZ (1/2/3, Ctrl+1/2/3) | 5 | 0,5 | | T-mirror |
-| M-05 | Sélections marquee/brush/box, région (couleur/connectée 4-8), remove/replace | 5 | 0,5 | | T-select |
-| M-06 | Presse-papiers voxels copy/cut/paste | 5 | 0,5 | | T-clipboard |
-| M-07 | Outils modèle : full/fill/zero/rev/x2/xh | 5 | 0,5 | | T-model-basic |
-| M-08 | Transforms modèle : rot90/flip/loop/scale/shear/rot/repeat + gizmo xform (move/scale/wrap/rotate) | 5 | 0,5 | | T-model-xform |
-| M-09 | Modify : mir/dia, prim(elli/cyli/pyra/cone), maze, noise, fractal, flood hull/fill, mask, tex | 5 | 0,5 | | T-model-modify |
-| M-10 | Resize modèle (`size`, shrink/fit) | 2 | 0,5 | | T-model-resize |
+| M-03 | Tailles de brosse (1–64 vox, cube/sphere, 2D/3D) +/- et Ctrl+Alt+drag | 2 | 1,0 | | T-brush-size |
+| M-04 | Mirror XYZ + Axis XYZ (1/2/3, Ctrl+1/2/3) | 5 | 1,0 | | T-mirror |
+| M-05 | Sélections marquee/brush/box, région (couleur/connectée 4-8), remove/replace | 5 | 1,0 | | T-select |
+| M-06 | Presse-papiers voxels copy/cut/paste | 5 | 1,0 | | T-clipboard |
+| M-07 | Outils modèle : full/fill/zero/rev/x2/xh | 5 | 1,0 | | T-model-basic |
+| M-08 | Transforms modèle : rot90/flip/loop/scale/shear/rot/repeat + gizmo xform (move/scale/wrap/rotate) | 5 | 1,0 | | T-model-xform |
+| M-09 | Modify : mir/dia, prim(elli/cyli/pyra/cone), maze, noise, fractal, flood hull/fill, mask, tex | 5 | 1,0 | | T-model-modify |
+| M-10 | Resize modèle (`size`, shrink/fit) | 2 | 1,0 | | T-model-resize |
 | M-11 | Display modèle : edge/frame/grid/bg-objects/wireframe/shadow/AO/constant/fade + couleurs | 2 | 0,5 | | T-display |
 
 ### Éditeur monde (critique)
 | ID | Fonctionnalité | Poids | Statut | Test cible |
 |---|---|---|---|
 | W-01 | Objets : new/delete/copy/cut/paste, référence (Ctrl+Shift+C) ↔ duplicata (Ctrl+T) | 5 | 0,5 | | T-world-obj |
-| W-02 | Groupes : group/ungroup, enter/leave (Tab/Shift+Tab, double-clic) | 5 | 0,5 | | T-world-group |
-| W-03 | Déplacer/ranger : flèches/PgUpPgDn, G au sol, numérique −5000..5000, align min/center/max | 5 | 0,5 | | T-world-move |
-| W-04 | Rotation 90° X/Y/Z, flip XYZ, reset rotation, copier/coller transforms | 5 | 0,5 | | T-world-rot |
-| W-05 | Hide/show (Ctrl+H), ordre bring first/last/forward/backward | 2 | 0,5 | | T-world-order |
+| W-02 | Groupes : group/ungroup, enter/leave (Tab/Shift+Tab, double-clic) | 5 | 1,0 | | T-world-group |
+| W-03 | Déplacer/ranger : flèches/PgUpPgDn, G au sol, numérique −5000..5000, align min/center/max | 5 | 1,0 | | T-world-move |
+| W-04 | Rotation 90° X/Y/Z, flip XYZ, reset rotation, copier/coller transforms | 5 | 1,0 | | T-world-rot |
+| W-05 | Hide/show (Ctrl+H), ordre bring first/last/forward/backward | 2 | 1,0 | | T-world-order |
 | W-06 | Booléens union/intersect/subtract/replace | 5 | 0,5 | | T-world-bool |
-| W-07 | Layers : 32 couches, nom/couleur, hide/show/sort/sélection par couche | 5 | 0,5 | | T-world-layer |
-| W-08 | Outline de scène (renommer, expand/close, multi-sélection) | 2 | 0,5 | | T-world-outline |
+| W-07 | Layers : 32 couches, nom/couleur, hide/show/sort/sélection par couche | 5 | 1,0 | | T-world-layer |
+| W-08 | Outline de scène (renommer, expand/close, multi-sélection) | 2 | 1,0 | | T-world-outline |
 | W-09 | Brushes monde : move/duplicate, pattern (rotate/move), wrap (espacements), marquee | 5 | 0,5 | | T-world-brush |
 | W-10 | Patterns : créer depuis sélection (réf. ou non), bibliothèque, drop dans la scène, match palette | 5 | 0,5 | | T-pattern |
 
 ### Palette & matériaux
 | ID | Fonctionnalité | Poids | Statut | Test cible |
 |---|---|---|---|
-| PA-01 | Grille 256, index courant, touches 1/2, sélection multiple/région, swap/gradient | 5 | 0,5 | | T-palette |
+| PA-01 | Grille 256, index courant, touches 1/2, sélection multiple/région, swap/gradient | 5 | 1,0 | | T-palette |
 | PA-02 | Picker HSV/RGB (sliders + bloc SV, champs RGB/HEX/HSV), pipette écran | 5 | 0,5 | | T-picker |
-| PA-03 | Notes palette (32 lignes, clear) | 2 | 0,5 | | T-palette-notes |
-| PA-04 | Palettes par défaut 0–3 + import/export palette (PNG/ACT/VOX) | 5 | 0,5 | | T-pal-io |
-| PA-05 | Tri palette, mask couleurs inutilisées, random, sélection par couleur | 2 | 0,5 | | T-pal-tools |
-| PA-06 | Matériaux par index : types unifiés + surface/media/emit, copy/paste/reset (Ctrl+C/V/R renderer) | 5 | 0,5 | | T-materials |
+| PA-03 | Notes palette (32 lignes, clear) | 2 | 1,0 | | T-palette-notes |
+| PA-04 | Palettes par défaut 0–3 + import/export palette (PNG/ACT/VOX) | 5 | 1,0 | | T-pal-io |
+| PA-05 | Tri palette, mask couleurs inutilisées, random, sélection par couleur | 2 | 1,0 | | T-pal-tools |
+| PA-06 | Matériaux par index : types unifiés + surface/media/emit, copy/paste/reset (Ctrl+C/V/R renderer) | 5 | 1,0 | | T-materials |
 
 ### Caméra & vue
 | ID | Fonctionnalité | Poids | Statut | Test cible |
 |---|---|---|---|
-| C-01 | Projections perspective/free/ortho/iso ; WASDQE + drag (span/zoom/focus/rotate) | 5 | 0,5 | | T-camera |
-| C-02 | Slots caméra 0–9 (save 7/load 8/numpad), focus 5 / face Ctrl+5 | 5 | 0,5 | | T-camera-slots |
-| C-03 | Panneau caméra (centre/dH/dV/zoom/pitch/yaw/roll/FOV 30–90/vitesses) | 2 | 0,5 | | T-camera-panel |
+| C-01 | Projections perspective/free/ortho/iso ; WASDQE + drag (span/zoom/focus/rotate) | 5 | 1,0 | | T-camera |
+| C-02 | Slots caméra 0–9 (save 7/load 8/numpad), focus 5 / face Ctrl+5 | 5 | 1,0 | | T-camera-slots |
+| C-03 | Panneau caméra (centre/dH/dV/zoom/pitch/yaw/roll/FOV 30–90/vitesses) | 2 | 1,0 | | T-camera-panel |
 | C-04 | Ruler, cube de vue, snap scène (6) / fenêtre (Ctrl+6) | 2 | 0,5 | | T-snap |
 
 ### Renderer
@@ -99,30 +99,30 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 ### Console, raccourcis, préférences
 | ID | Fonctionnalité | Poids | Statut | Test cible |
 |---|---|---|---|
-| G-01 | Console F1 (historique ↑/↓, 512 car.) + langage `set/cam/pal/o/xs/task…` complet des `.ui` | 5 | 0,5 | | T-console |
-| G-02 | Hotkeys par contexte (191 l.) + remappage persistant (amélioration) | 5 | 0,5 | | T-hotkeys |
-| G-03 | Préférences : répertoires workspace, ui_scale, ambient, buffers rendu, `io_*` exports | 2 | 0,5 | | T-config |
-| G-04 | i18n : dictionnaire de libellés (535 entrées source) — extraction propre (amélioration A1) | 1 | 0,5 | | T-i18n |
+| G-01 | Console F1 (historique ↑/↓, 512 car.) + langage `set/cam/pal/o/xs/task…` complet des `.ui` | 5 | 1,0 | | T-console |
+| G-02 | Hotkeys par contexte (191 l.) + remappage persistant (amélioration) | 5 | 1,0 | | T-hotkeys |
+| G-03 | Préférences : répertoires workspace, ui_scale, ambient, buffers rendu, `io_*` exports | 2 | 1,0 | | T-config |
+| G-04 | i18n : dictionnaire de libellés (535 entrées source) — extraction propre (amélioration A1) | 1 | 1,0 | | T-i18n |
 
 ### Shaders XS
 | ID | Fonctionnalité | Poids | Statut | Test cible |
 |---|---|---|---|
-| X-01 | Exécution `float map(vec3)` (centres de voxels) + uniforms `i_*` + `i_args[16]`/`xs_iter` | 5 | 0,5 | | T-xs-run |
-| X-02 | Builtins `voxel()/palette()/color_sel()` + args déclarés `xs_begin/xs_end` | 5 | 0,5 | | T-xs-builtins |
+| X-01 | Exécution `float map(vec3)` (centres de voxels) + uniforms `i_*` + `i_args[16]`/`xs_iter` | 5 | 1,0 | | T-xs-run |
+| X-02 | Builtins `voxel()/palette()/color_sel()` + args déclarés `xs_begin/xs_end` | 5 | 1,0 | | T-xs-builtins |
 | X-03 | Les 7 shaders livrés produisent le même volume (à tolérance d’index près) | 5 | 0,5 | | T-xs-samples |
 
 ### Formats fichiers
 | ID | Fonctionnalité | Poids | Statut | Test cible |
 |---|---|---|---|
-| F-01 | Lecture `.vox` multi-générations (v150 spec / v200 samples, chunks §02) sur les 12 fixtures + corrompus | 5 | 0,5 | | T-vox-read |
-| F-02 | Écriture `.vox` fidèle (contenu relisible, round-trip voxels/palette/matériaux/graphe) | 5 | 0,5 | | T-vox-write |
+| F-01 | Lecture `.vox` multi-générations (v150 spec / v200 samples, chunks §02) sur les 12 fixtures + corrompus | 5 | 1,0 | | T-vox-read |
+| F-02 | Écriture `.vox` fidèle (contenu relisible, round-trip voxels/palette/matériaux/graphe) | 5 | 1,0 | | T-vox-write |
 | F-03 | Import modèle : `.obj`, `.qb`, `.xraw`, `.png`, Slab6 `.vox` | 5 | 0,5 | | T-import-model |
-| F-04 | Export projet : `obj(+mtl+png), ply/mc, vox` + options (scale/axe/cw/merge/local/sélection) | 5 | 0,5 | | T-export-mesh |
+| F-04 | Export projet : `obj(+mtl+png), ply/mc, vox` + options (scale/axe/cw/merge/local/sélection) | 5 | 1,0 | | T-export-mesh |
 | F-05 | Export projet : `xraw, slab, qb, iso, 2d, slice, point/pcl, cube` | 5 | 0,5 | | T-export-vol |
 | F-06 | Import/export palette (PNG 256×1, ACT, VOX) + composants (mtl/render/camera/note/arg) | 5 | 0,5 | | T-comp-io |
 | F-07 | Import IBL `.hdr` + JPEG image ; réglages `.txt` | 2 | 0,5 | | T-ibl |
 | F-08 | **Format `.ice` propre** : spec versionnée, lecture/écriture, round-trip exact | 5 | 1,0 | | T-ice |
-| F-09 | Fichiers corrompus : refus propre sans crash, document intact | 5 | 0,5 | | T-corrupt |
+| F-09 | Fichiers corrompus : refus propre sans crash, document intact | 5 | 1,0 | | T-corrupt |
 
 ### Écarts volontaires documentés (hors score ou statut 0.5 justifié)
 | ID | Écart | Justification |
@@ -131,6 +131,9 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | D-02 | OpenGL → wgpu ; rendu non « octet-identique » au path-tracer d’origine | API moderne multi-plateforme ; tolérance image définie par ligne R-* ; préf. Q2 |
 | D-03 | FBX/STL/glTF/KV6/mcstructure non livrés en v1 | Non confirmés dans la source (demandes ouvertes) ; ajouts possibles documentés hors score |
 | D-04 | Note palette sentinelle `"NOTE"` non reproduite à l’écriture | Artefact de writer constaté (12/12) ; la lecture la tolère, l’écriture propre ne la génère pas |
+| D-05 | Pipette écran limitée à la fenêtre Vox Ice | egui/wgpu n’expose aucune capture du bureau OS ; la capture de la fenêtre échantillonne le clic suivant (PA-02 reste à 0,5) |
+| D-06 | Snap scène (touche 6) cadre le premier modèle | Le cadrage multi-modèles complet n’est pas reproduit ; le raccourci fenêtre Ctrl+6 est complet (C-04 reste à 0,5) |
+| D-07 | Halo du mode ciel « atmosphere » inventé | Aucun rendu de référence exécutable en clean-room pour valider les paramètres d’atmosphère ; le halo est une approximation documentée en code (R-03 reste à 0,5) |
 
 **Poids total actuel** : somme des lignes ci-dessus (à recalculer à chaque ajout de ligne en
 revue de phase). Le score n’est jamais annoncé sans le détail par ligne et les tests verts associés.
@@ -241,3 +244,43 @@ revue de phase). Le score n’est jamais annoncé sans le détail par ligne et l
     **32,5/263 ≈ 12,4 %**, 1/46 lignes critiques à 100 %. L’écart restant est massif et assumé :
     UI complète, world editor, palette UI, caméra UI, path-tracer, animation, formats
     ACT/XRAW/QB/SLAB/MC/imports, packaging testé et publication restent à livrer.
+- **2026-12-17 (round-3 audits + closure wave, commits `46768ab`→`35c2fba` + suite)** :
+  - Trois audits indépendants round-3 (P/M/PA/C, W/A/G, R/X/F) relus contre le code :
+    26 lignes confirmées à 1,0. La vague de clôture a ensuite fermé, avec tests nommés :
+    `M-08` (rot arbitraire, scale/repeat par axes, gizmo RotX/Y/Z testés),
+    `M-09` (flood-fill d’intérieur `flood_fill_interior` + test cavité, rayon prim
+    réglable panneau+console), `PA-05` (tri teinte **avec remappage** des indices
+    voxels, Random testé), `W-04` (flip/rotate/reset/copy-paste testés),
+    `W-08` (rename core + expand/collapse testés), `C-01` (`Free` ≡ perspective
+    testé, Iso sélectionnable avec snap d’angles), `X-01` (`i_color_sels[256]` +
+    alias camelCase, test bornes), `F-04` (`io_mc_axis` branché MC/cube console,
+    tests scale/CW/local/espace-scène), `F-09` (truncations HDR/PNG + garbage
+    OBJ/sprite/texte avec document intact — a trouvé et corrigé un panic d’import
+    OBJ sur indice hors bornes), `G-01` (familles `lay_*`, `oalign/oflip/osel_layer/
+    onewpatt/s_patt/ounion/ointer`, `set opos_*`, `cam save|load`, `task
+    play|photo|spin|anim`, `prim`, `sel_col`, `pal_*`, `xs_load` — tests d’écriture
+    photo/obj/mc/spin/anim inclus), `G-03` (prefs `io_mc_axis/io_2d/io_iso/io_cube`
+    + parseur `config.txt` CLI `--config`), `G-04` (test de couverture dict :
+    chaque clé `tr_key` des sources a une entrée dans `config/dict.txt`).
+  - `R-08` progresse sans promotion : paire avant/après OIDN stockée et affichée,
+    `denoise save` écrit la frame « after » affichée, reprise auto après restart
+    manuel corrigée ; la bibliothèque OIDN native reste indisponible (plugin non
+    livré par la référence) — ligne maintenue à 0,5.
+  - **Score pondéré recalculé : 211,0/263 ≈ 80,2 %**, 38/63 lignes à 1,0,
+    **28/46 critiques à 100 %**. L’objectif « ≥97 % et toutes les critiques à 1,0 »
+    **n’est pas atteint et n’est pas revendiqué**. Critiques restantes à 0,5 :
+    M-02 (chemin UI pick/apply non testé), W-01 (empilement au collage non vérifié
+    contre la référence), W-06 (booléen multi-opérandes générique + composition des
+    rotations d’ancêtres dans `bound()`), W-09 (clics Duplicate/Pattern/wrap côté UI
+    non testés), W-10 (placement au pointeur du drag-drop), PA-02 (D-05),
+    R-01 (boucle d’accumulation progressive UI non testée en headless),
+    R-02 (Clay = approximation SDF documentée), R-03 (D-07), R-04 (MIS partiel :
+    soleil direct au premier hit diffus seulement, lobe GGX indirect non pondéré),
+    R-06 (DoF/lames/focus/bloom sans contrôles applicatifs, CLI seulement),
+    R-07 (turntable/anim synchrones sans annulation), A-01 (Replace Frame non testé,
+    Add en fin de séquence), A-02 (unpack perd les attrs ; layer 0 codé en dur),
+    X-03 (shaders livrés : test conditionné à l’environnement, aucun golden volume
+    committable en clean-room), F-03 (aucune fixture référence OBJ/QB/XRAW committable),
+    F-05 (octets PNG [U] invérifiables), F-06 (layout textcomp propre non comparé
+    octet-à-octet à la référence). Suite : 182 tests verts (workspace, avec et sans
+    `VOX_FIXTURES_DIR`), clippy `-D warnings` et fmt propres.

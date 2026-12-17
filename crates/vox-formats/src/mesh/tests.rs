@@ -153,3 +153,102 @@ fn axis_map_parse_and_export_equivalence() {
     );
     assert_eq!(o3, o4);
 }
+
+#[test]
+fn scale_cw_and_local_space_options() {
+    // Scale multiplies every exported coordinate.
+    let doc = tiny_doc();
+    let parse_v = |obj: &str| -> Vec<[f32; 3]> {
+        obj.lines()
+            .filter(|l| l.starts_with("v "))
+            .map(|l| {
+                let p: Vec<f32> = l[2..]
+                    .split_whitespace()
+                    .filter_map(|t| t.parse().ok())
+                    .collect();
+                [p[0], p[1], p[2]]
+            })
+            .collect()
+    };
+    let (o1, _) = export_obj(
+        &doc,
+        "t",
+        &MeshOptions {
+            merge_faces: false,
+            ..Default::default()
+        },
+    );
+    let (o2, _) = export_obj(
+        &doc,
+        "t",
+        &MeshOptions {
+            scale: 0.2,
+            merge_faces: false,
+            ..Default::default()
+        },
+    );
+    let (v1, v2) = (parse_v(&o1), parse_v(&o2));
+    assert_eq!(v1.len(), v2.len());
+    for (a, b) in v1.iter().zip(&v2) {
+        for k in 0..3 {
+            assert!(
+                (a[k] * 2.0 - b[k]).abs() < 1e-6,
+                "scale doubles {a:?} vs {b:?}"
+            );
+        }
+    }
+    // CW winding reverses each quad's corners, so the first emitted
+    // vertex (insertion-ordered) differs between cw and ccw exports.
+    let (oc, _) = export_obj(
+        &doc,
+        "t",
+        &MeshOptions {
+            cw: true,
+            merge_faces: false,
+            ..Default::default()
+        },
+    );
+    let f1: Vec<&str> = o1.lines().filter(|l| l.starts_with("f ")).collect();
+    let fc: Vec<&str> = oc.lines().filter(|l| l.starts_with("f ")).collect();
+    assert_eq!(f1.len(), fc.len());
+    let first_v = |o: &str| o.lines().find(|l| l.starts_with("v ")).unwrap().to_string();
+    assert_ne!(first_v(&o1), first_v(&oc), "cw reverses corner order");
+    // Local space ignores the scene transform; world space honours it.
+    let mut sdoc = tiny_doc();
+    let mut g = vox_core::scene::SceneGraph {
+        nodes: vec![],
+        layers: vec![],
+    };
+    vox_core::world::add_object(&mut g, 0, 0, [10, 0, 0]);
+    sdoc.raw_chunks = vox_core::world::with_scene_chunks(vec![], &g);
+    let base = MeshOptions {
+        axis: Some(AxisMap::xyz()),
+        y_up: false,
+        merge_faces: false,
+        ..Default::default()
+    };
+    let (world, _) = export_obj(&sdoc, "t", &base);
+    let (local, _) = export_obj(
+        &sdoc,
+        "t",
+        &MeshOptions {
+            local_space: true,
+            ..base
+        },
+    );
+    let wv = parse_v(&world);
+    let lv = parse_v(&local);
+    let wmax = wv.iter().map(|v| v[0]).fold(f32::MIN, f32::max);
+    let lmax = lv.iter().map(|v| v[0]).fold(f32::MIN, f32::max);
+    assert!(
+        wmax > 1.0,
+        "world export includes +10 offset (max x {wmax})"
+    );
+    assert!(lmax < 0.2, "local export ignores transform (max x {lmax})");
+    // PLY shares the scene path: translated vertex present.
+    let plyw = export_ply(&sdoc, &base);
+    assert!(
+        plyw.contains("1.1"),
+        "ply world-space vertex at offset: {plyw}"
+    );
+}

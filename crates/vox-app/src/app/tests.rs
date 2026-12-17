@@ -910,3 +910,31 @@ fn task_photo_and_console_obj_write_files() {
     assert!(dir.join("model.ply").is_file(), "o mc writes model.ply");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn task_spin_and_anim_write_frame_files() {
+    let dir = std::env::temp_dir().join(format!("voxice-spin-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = VoxIceApp::default();
+    app.doc.models = vec![
+        Model::new([2, 2, 2]).unwrap(),
+        Model::new([2, 2, 2]).unwrap(),
+    ];
+    app.apply_edit(0, vec![edit(0, 0, 0, 3)]);
+    app.apply_edit(1, vec![edit(1, 1, 1, 4)]);
+    app.prefs.export_dir = dir.to_string_lossy().into_owned();
+    app.turntable_frames = 3;
+    app.exec_console("task spin");
+    for i in 0..3 {
+        assert!(
+            dir.join(format!("turntable_{i:02}.png")).is_file(),
+            "spin frame {i}"
+        );
+    }
+    // Pack the two models as animation frames, then render them.
+    app.exec_console("opack");
+    app.exec_console("task anim");
+    assert!(dir.join("anim_00.png").is_file(), "anim frame 0 written");
+    let _ = std::fs::remove_dir_all(&dir);
+}
