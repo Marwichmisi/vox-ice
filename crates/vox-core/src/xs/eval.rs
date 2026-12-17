@@ -37,6 +37,8 @@ pub struct XsEnv<'a> {
     pub num_color_sels: i32,
     pub sels: &'a [u8],
     pub args16: [f32; 16],
+    /// Normalized RGBA for all 256 palette entries (`i_color_sels`).
+    pub color_sels: Vec<[f32; 4]>,
     pub frame: f32,
     pub num_frames: f32,
     pub iter: f32,
@@ -328,6 +330,11 @@ impl<'p, 'e> Executor<'p, 'e> {
                         "i_args needs an index, e.g. i_args[0]".into(),
                     ));
                 }
+                if name == "i_color_sels" {
+                    return Err(EvalError::Type(
+                        "i_color_sels needs an index, e.g. i_color_sels[0]".into(),
+                    ));
+                }
                 self.lookup(name)
                     .ok_or_else(|| EvalError::UnknownIdentifier(name.clone()))
             }
@@ -342,9 +349,18 @@ impl<'p, 'e> Executor<'p, 'e> {
                         }
                         return Ok(Value::Float(self.env.args16[i as usize]));
                     }
+                    if name == "i_color_sels" {
+                        let i = self.eval(idx)?.as_float().unwrap_or(-1.0).floor() as i64;
+                        if !(0..256).contains(&i) {
+                            return Err(EvalError::Type(format!(
+                                "i_color_sels index {i} out of range 0..256"
+                            )));
+                        }
+                        return Ok(Value::Vec4(self.env.color_sels[i as usize]));
+                    }
                 }
                 Err(EvalError::Type(
-                    "only i_args[...] indexing is supported".into(),
+                    "only i_args[...]/i_color_sels[...] indexing is supported".into(),
                 ))
             }
             Expr::Call(name, args) => {

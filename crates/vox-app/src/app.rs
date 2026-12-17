@@ -16,6 +16,7 @@ mod central;
 mod edit_ops;
 mod keymaps;
 mod project;
+mod pt_controls;
 #[cfg(test)]
 mod tests;
 use self::keymaps::{key_from_name, key_name_of};
@@ -65,6 +66,9 @@ pub struct VoxIceApp {
     brush_mode: BrushMode,
     pending: Option<[u32; 3]>,
     brush_size: u32,
+    /// Primitive radius override for Modify/console prims
+    /// (0 = quarter-model-size default).
+    prim_radius: f32,
     selection: std::collections::HashSet<(u8, u8, u8)>,
     selection_model: usize,
     pattern_model: usize,
@@ -107,7 +111,7 @@ pub struct VoxIceApp {
     /// Entered scene-graph level (Tab/Shift+Tab `olevel`, W-02).
     entered_group: Option<i32>,
     world_brush: WorldBrush,
-    obj_clipboard: Option<ObjClipboard>,
+    obj_clipboards: Vec<ObjClipboard>,
     axis_x: bool,
     axis_y: bool,
     axis_z: bool,
@@ -134,6 +138,9 @@ pub struct VoxIceApp {
     sun_pitch_deg: f32,
     sun_yaw_deg: f32,
     sun_radius_deg: f32,
+    sun_color_v: [f32; 3],
+    sky_top_v: [f32; 3],
+    sky_bottom_v: [f32; 3],
     sky_mode: vox_render::SkyMode,
     turntable_frames: u32,
     turntable_angle_deg: f32,
@@ -143,6 +150,13 @@ pub struct VoxIceApp {
     /// Denoised frame produced by the console `denoise exec`,
     /// drained into `render_tex` by the next UI frame.
     denoise_pending: Option<vox_render::Frame>,
+    /// Before/after pair for the OIDN comparison view (R-08):
+    /// `denoise_before` is the raw film frame, `denoise_after` the
+    /// filtered one; `denoise save` writes `denoise_after` when
+    /// present instead of re-denoising.
+    denoise_before: Option<vox_render::Frame>,
+    denoise_after: Option<vox_render::Frame>,
+    denoise_before_tex: Option<egui::TextureHandle>,
     /// Screen-pipette state: armed after Alt+click on a swatch (or
     /// the Pick Screen button) until the next click samples the
     /// captured window screenshot (PA-02; OS-desktop sampling is
@@ -231,6 +245,7 @@ impl Default for VoxIceApp {
             brush_mode: BrushMode::Vox,
             pending: None,
             brush_size: 2,
+            prim_radius: 0.0,
             selection: std::collections::HashSet::new(),
             selection_model: 0,
             pattern_model: 0,
@@ -270,7 +285,7 @@ impl Default for VoxIceApp {
             multi_sel: Vec::new(),
             entered_group: None,
             world_brush: WorldBrush::Move,
-            obj_clipboard: None,
+            obj_clipboards: Vec::new(),
             axis_x: false,
             axis_y: false,
             axis_z: false,
@@ -297,12 +312,18 @@ impl Default for VoxIceApp {
             sun_pitch_deg: 55.2,
             sun_yaw_deg: -142.1,
             sun_radius_deg: 2.14,
+            sun_color_v: [1.2, 1.05, 0.85],
+            sky_top_v: [0.35, 0.55, 0.85],
+            sky_bottom_v: [0.75, 0.78, 0.80],
             sky_mode: vox_render::SkyMode::Gradient,
             turntable_frames: 12,
             turntable_angle_deg: 30.0,
             turntable_blur: false,
             snap_pending: std::sync::Arc::new(std::sync::Mutex::new(None)),
             denoise_pending: None,
+            denoise_before: None,
+            denoise_after: None,
+            denoise_before_tex: None,
             screen_pick_armed: false,
             screen_shot: std::sync::Arc::new(std::sync::Mutex::new(None)),
             hex_buf: String::new(),
@@ -381,6 +402,7 @@ impl Default for VoxIceApp {
                 // Ctrl+S must not silently overwrite the autosave:
                 // keep the recovered doc unnamed (Save As prompts).
                 app.current_path = None;
+                app.path_text.clear();
                 app.status = format!(
                     "recovered {} — Ctrl+Shift+S (Save As) to keep, Ctrl+P to discard",
                     found.display()

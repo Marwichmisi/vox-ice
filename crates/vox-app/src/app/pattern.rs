@@ -133,6 +133,9 @@ impl VoxIceApp {
             "xraw" => vox_formats::xraw::parse_xraw(&bytes)
                 .map(|img| (img.model, Some(img.palette)))
                 .map_err(|e| e.to_string()),
+            "slab" => vox_formats::slab::parse_slab(&bytes)
+                .map(|img| (img.model, Some(img.palette)))
+                .map_err(|e| e.to_string()),
             _ => Err(format!("unsupported pattern extension .{ext}")),
         };
         match loaded {

@@ -208,6 +208,9 @@ pub fn apply_xs(
             value::Value::Float(params.num_frames),
         );
         globals.insert("i_iter".into(), value::Value::Float(iter as f32));
+        // camelCase aliases (REA 09 §1).
+        globals.insert("iIter".into(), value::Value::Float(iter as f32));
+        globals.insert("iFrame".into(), value::Value::Float(params.frame));
         let mirror_v = value::Value::Vec3([
             if params.mirror[0] { 1.0 } else { 0.0 },
             if params.mirror[1] { 1.0 } else { 0.0 },
@@ -225,6 +228,9 @@ pub fn apply_xs(
         // i_rand: constant for every iteration/voxel of this apply
         // (B path advances the RNG once per apply, before the loop).
         globals.insert("i_rand".into(), value::Value::Vec4(params.rand));
+        globals.insert("iRand".into(), value::Value::Vec4(params.rand));
+        globals.insert("iMirror".into(), mirror_v);
+        globals.insert("iAxis".into(), axis_v);
         for meta in &metadata {
             let v = params.args.get(&meta.var).copied().unwrap_or(meta.default);
             globals.insert(meta.var.clone(), value::Value::Float(v));
@@ -239,6 +245,17 @@ pub fn apply_xs(
             num_color_sels: params.sels.len().max(1) as i32,
             sels: &params.sels,
             args16: params.args16,
+            color_sels: (0..256)
+                .map(|i| {
+                    let c = palette.get(i as u8);
+                    [
+                        c.r as f32 / 255.0,
+                        c.g as f32 / 255.0,
+                        c.b as f32 / 255.0,
+                        c.a as f32 / 255.0,
+                    ]
+                })
+                .collect(),
             frame: params.frame,
             num_frames: params.num_frames,
             iter: iter as f32,

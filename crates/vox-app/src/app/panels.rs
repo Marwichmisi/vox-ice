@@ -19,10 +19,21 @@ impl VoxIceApp {
                 crate::camera::ProjMode::Orthographic,
                 tr_key(&self.dict, "Ortho"),
             );
+            if ui
+                .selectable_value(
+                    &mut self.camera.projection,
+                    crate::camera::ProjMode::Iso,
+                    tr_key(&self.dict, "Iso"),
+                )
+                .clicked()
+            {
+                self.camera.azimuth_deg = 45.0;
+                self.camera.elevation_deg = 35.264;
+            }
             ui.selectable_value(
                 &mut self.camera.projection,
-                crate::camera::ProjMode::Iso,
-                tr_key(&self.dict, "Iso"),
+                crate::camera::ProjMode::Free,
+                tr_key(&self.dict, "Free"),
             );
         });
         ui.add(egui::Slider::new(&mut self.camera.azimuth_deg, -180.0..=180.0).text("Yaw (dH)"));
@@ -45,6 +56,7 @@ impl VoxIceApp {
         });
         ui.horizontal_wrapped(|ui| {
             if ui.button(tr_key(&self.dict, "Iso")).clicked() {
+                self.camera.projection = crate::camera::ProjMode::Iso;
                 self.camera.azimuth_deg = 45.0;
                 self.camera.elevation_deg = 35.264;
             }
@@ -101,6 +113,16 @@ impl VoxIceApp {
                 .desired_width(90.0)
                 .hint_text("io axis (XZ-Y)"),
         );
+        ui.add(
+            egui::TextEdit::singleline(&mut self.prefs.io_mc_axis)
+                .desired_width(90.0)
+                .hint_text("io mc/cube axis (XYZ)"),
+        );
+        ui.add(egui::Slider::new(&mut self.prefs.io_2d_size, 1..=32).text("io_2d size"));
+        ui.checkbox(&mut self.prefs.io_2d_shadow, "io_2d shadow");
+        ui.checkbox(&mut self.prefs.io_2d_outline, "io_2d outline");
+        ui.checkbox(&mut self.prefs.io_iso_outline, "io_iso outline");
+        ui.add(egui::Slider::new(&mut self.prefs.io_cube_margin, 0.0..=0.9).text("io_cube margin"));
         ui.add(
             egui::TextEdit::singleline(&mut self.prefs.workspace_dir)
                 .desired_width(180.0)

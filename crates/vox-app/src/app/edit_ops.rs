@@ -294,6 +294,66 @@ impl VoxIceApp {
         self.apply_edit(midx, all);
     }
 
+    /// Sort palette entries 1..=255 by hue **and remap voxel
+    /// indices** so the model's appearance is preserved.
+    pub(super) fn sort_palette_by_hue(&mut self) {
+        let entries: Vec<[u8; 4]> = self
+            .doc
+            .palette
+            .entries()
+            .iter()
+            .map(|c| [c.r, c.g, c.b, c.a])
+            .collect();
+        let mut order: Vec<u8> = (1..=255u16).map(|i| i as u8).collect();
+        order.sort_by(|&a, &b| {
+            hue_of(&self.doc.palette.get(a))
+                .partial_cmp(&hue_of(&self.doc.palette.get(b)))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let mut remap = [0u8; 256];
+        let mut new_entries: Vec<[u8; 4]> = vec![entries[0]];
+        for (pos, &old) in order.iter().enumerate() {
+            new_entries.push(entries[old as usize]);
+            remap[old as usize] = (pos + 1) as u8;
+        }
+        self.apply_palette_entries(new_entries, "Palette sort by hue");
+        for midx in 0..self.doc.models.len() {
+            let edits: Vec<VoxelEdit> = self.doc.models[midx]
+                .voxels()
+                .filter(|v| v.index != 0 && remap[v.index as usize] != v.index)
+                .map(|v| VoxelEdit {
+                    x: v.x,
+                    y: v.y,
+                    z: v.z,
+                    index: remap[v.index as usize],
+                })
+                .collect();
+            if !edits.is_empty() {
+                self.apply_edit(midx, edits);
+            }
+        }
+    }
+
+    /// Randomize palette entries 1..=255 (time-seeded).
+    pub(super) fn randomize_palette(&mut self) {
+        let mut state = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x5EED)
+            ^ self.doc.revision.wrapping_mul(0x9E37_79B9);
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as u8
+        };
+        let mut entries = vec![[0u8; 4]];
+        for _ in 1..256 {
+            entries.push([next(), next(), next(), 255]);
+        }
+        self.apply_palette_entries(entries, "Random palette");
+    }
+
     pub(super) fn apply_palette_entries(&mut self, entries: Vec<[u8; 4]>, label: &str) {
         let cmd = Command::ReplacePalette { entries };
         match vox_core::apply(&mut self.doc, &mut self.journal, &cmd) {
@@ -377,4 +437,68 @@ pub(super) fn axis_expand_edits(
         }
     }
     out
+}
+
+/// RGB (0..=255) -> HSV (H degrees 0..360, S/V percent 0..100).
+pub(super) fn rgb_to_hsv(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let mx = r.max(g).max(b);
+    let mn = r.min(g).min(b);
+    let d = mx - mn;
+    let h = if d == 0.0 {
+        0.0
+    } else if mx == r {
+        (60.0 * ((g - b) / d) % 360.0 + 360.0) % 360.0
+    } else if mx == g {
+        60.0 * ((b - r) / d) + 120.0
+    } else {
+        60.0 * ((r - g) / d) + 240.0
+    };
+    let s = if mx == 0.0 { 0.0 } else { d / mx * 100.0 };
+    (h, s, mx * 100.0)
+}
+
+/// HSV (H degrees, S/V percent) -> RGB (0..=255).
+pub(super) fn hsv_to_rgb(h: f32, s_pct: f32, v_pct: f32) -> (u8, u8, u8) {
+    let h = h.rem_euclid(360.0);
+    let s = (s_pct / 100.0).clamp(0.0, 1.0);
+    let v = (v_pct / 100.0).clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    (
+        ((r + m) * 255.0).round() as u8,
+        ((g + m) * 255.0).round() as u8,
+        ((b + m) * 255.0).round() as u8,
+    )
+}
+
+/// Hue angle in degrees (999 for grays/transparent, sorts last).
+pub(super) fn hue_of(c: &vox_core::Rgba) -> f32 {
+    let (r, g, b) = (c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0);
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    if mx == mn || c.a == 0 {
+        return 999.0;
+    }
+    let d = mx - mn;
+    if mx == r {
+        (60.0 * ((g - b) / d) % 360.0 + 360.0) % 360.0
+    } else if mx == g {
+        60.0 * ((b - r) / d) + 120.0
+    } else {
+        60.0 * ((r - g) / d) + 240.0
+    }
 }

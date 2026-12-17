@@ -210,3 +210,23 @@ fn uniforms_axis_mirror_rand_iter_args() {
     let out = apply_xs(&vol(&pal), &pal, src, &p).unwrap();
     assert_eq!(out.get(0, 0, 0).unwrap(), 11);
 }
+
+#[test]
+fn uniforms_color_sels_and_camelcase_aliases() {
+    let mut pal = Palette::default();
+    pal.set(9, crate::Rgba::new(255, 0, 0, 255));
+    // REA 09: i_color_sels[256] palette array + camelCase aliases.
+    let src = "float map(vec3 p){ return (i_color_sels[9].r > 0.5 && iMirror.x > 0.5 && iAxis.y < 0.5 && iRand.x > 0.04 && iIter < 0.5 && iFrame < 0.5) ? 5.0 : 0.0; }";
+    let mut state = XS_RAND_SEED;
+    let params = XsParams {
+        mirror: [true, false, false],
+        rand: xs_rand_step(&mut state),
+        ..Default::default()
+    };
+    let out = apply_xs(&vol(&pal), &pal, src, &params).unwrap();
+    assert_eq!(out.voxel_count(), 512);
+    assert_eq!(out.get(0, 0, 0).unwrap(), 5);
+    // Out-of-range index is a clean type error, not a panic.
+    let bad = "float map(vec3 p){ return i_color_sels[300].r; }";
+    assert!(apply_xs(&vol(&pal), &pal, bad, &XsParams::default()).is_err());
+}

@@ -34,6 +34,26 @@ pub struct Prefs {
     /// axis keys; shipped default `XZ-Y`).
     #[serde(default = "default_io_axis")]
     pub io_axis: String,
+    /// Axis map for marching-cubes/cube exports (reference `io_mc`/
+    /// `io_cube` axis keys; shipped defaults `XYZ`, distinct from
+    /// `io_obj`).
+    #[serde(default = "default_io_mc_axis")]
+    pub io_mc_axis: String,
+    /// Sprite voxel size for `io_2d` export (shipped default 16).
+    #[serde(default = "default_io_2d_size")]
+    pub io_2d_size: u32,
+    /// Shadow pass toggle for `io_2d` export (shipped default on).
+    #[serde(default = "default_true")]
+    pub io_2d_shadow: bool,
+    /// Outline pass toggle for `io_2d` export (shipped default off).
+    #[serde(default)]
+    pub io_2d_outline: bool,
+    /// Bevel/outline pass toggle for `io_iso` export (shipped on).
+    #[serde(default = "default_true")]
+    pub io_iso_outline: bool,
+    /// Gap margin for `io_cube` export (shipped default 0.1).
+    #[serde(default = "default_io_cube_margin")]
+    pub io_cube_margin: f32,
     /// Camera control speeds (reference camera panel): pan /
     /// rotate / zoom multipliers, default 1.0.
     #[serde(default = "default_one")]
@@ -100,6 +120,22 @@ fn default_io_axis() -> String {
     "XZ-Y".into()
 }
 
+fn default_io_mc_axis() -> String {
+    "XYZ".into()
+}
+
+fn default_io_2d_size() -> u32 {
+    16
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_io_cube_margin() -> f32 {
+    0.1
+}
+
 fn default_workspace_dir() -> String {
     "vox".into()
 }
@@ -118,6 +154,12 @@ impl Default for Prefs {
             workspace_dir: default_workspace_dir(),
             io_cw: false,
             io_axis: default_io_axis(),
+            io_mc_axis: default_io_mc_axis(),
+            io_2d_size: default_io_2d_size(),
+            io_2d_shadow: true,
+            io_2d_outline: false,
+            io_iso_outline: true,
+            io_cube_margin: default_io_cube_margin(),
             cam_pan_speed: 1.0,
             cam_rotate_speed: 1.0,
             cam_zoom_speed: 1.0,
@@ -203,6 +245,9 @@ mod tests {
         let mut p = Prefs::default();
         p.workspace_dir = "custom/ws".into();
         p.io_axis = "XYZ".into();
+        p.io_mc_axis = "XZ-Y".into();
+        p.io_2d_size = 8;
+        p.io_cube_margin = 0.25;
         p.io_cw = true;
         p.merge_faces = false;
         p.cam_slots[3] = Some(crate::camera::OrbitCamera::default());
@@ -210,6 +255,9 @@ mod tests {
         let back: Prefs = toml::from_str(&text).unwrap();
         assert_eq!(back.workspace_dir, "custom/ws");
         assert_eq!(back.io_axis, "XYZ");
+        assert_eq!(back.io_mc_axis, "XZ-Y");
+        assert_eq!(back.io_2d_size, 8);
+        assert!((back.io_cube_margin - 0.25).abs() < 1e-6);
         assert!(back.io_cw);
         assert!(!back.merge_faces);
         assert!(back.cam_slots[3].is_some());

@@ -275,6 +275,78 @@ pub fn square_outline_edits(a: [u32; 3], b: [u32; 3], index: u8, size: [u32; 3])
     out
 }
 
+/// Fill enclosed empty space (reference Modify "flood" tool):
+/// BFS from every border empty cell marks the exterior; empty
+/// cells never reached are interior and get `index`.
+pub fn flood_fill_interior(model: &crate::Model, index: u8) -> Vec<VoxelEdit> {
+    use std::collections::{HashSet, VecDeque};
+    let size = model.size();
+    let (sx, sy, sz) = (size[0], size[1], size[2]);
+    let empty =
+        |x: u32, y: u32, z: u32| -> bool { model.get(x, y, z).map(|i| i == 0).unwrap_or(false) };
+    let mut seen: HashSet<(u32, u32, u32)> = HashSet::new();
+    let mut queue: VecDeque<(u32, u32, u32)> = VecDeque::new();
+    let seed = |p: (u32, u32, u32),
+                seen: &mut HashSet<(u32, u32, u32)>,
+                q: &mut VecDeque<(u32, u32, u32)>| {
+        if empty(p.0, p.1, p.2) && seen.insert(p) {
+            q.push_back(p);
+        }
+    };
+    for x in 0..sx {
+        for y in 0..sy {
+            seed((x, y, 0), &mut seen, &mut queue);
+            seed((x, y, sz - 1), &mut seen, &mut queue);
+        }
+        for z in 0..sz {
+            seed((x, 0, z), &mut seen, &mut queue);
+            seed((x, sy - 1, z), &mut seen, &mut queue);
+        }
+    }
+    for y in 0..sy {
+        for z in 0..sz {
+            seed((0, y, z), &mut seen, &mut queue);
+            seed((sx - 1, y, z), &mut seen, &mut queue);
+        }
+    }
+    while let Some((x, y, z)) = queue.pop_front() {
+        for (dx, dy, dz) in [
+            (1i32, 0, 0),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+        ] {
+            let (nx, ny, nz) = (x as i32 + dx, y as i32 + dy, z as i32 + dz);
+            if nx < 0 || ny < 0 || nz < 0 || nx as u32 >= sx || ny as u32 >= sy || nz as u32 >= sz {
+                continue;
+            }
+            let p = (nx as u32, ny as u32, nz as u32);
+            if !seen.contains(&p) && empty(p.0, p.1, p.2) {
+                seen.insert(p);
+                queue.push_back(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for z in 0..sz {
+        for y in 0..sy {
+            for x in 0..sx {
+                if empty(x, y, z) && !seen.contains(&(x, y, z)) {
+                    out.push(VoxelEdit {
+                        x: x as u8,
+                        y: y as u8,
+                        z: z as u8,
+                        index,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn flood_region(model: &crate::Model, seed: [u32; 3], same_color: bool) -> Vec<(u8, u8, u8)> {
     use std::collections::{HashSet, VecDeque};
     let Ok(seed_idx) = model.get(seed[0], seed[1], seed[2]) else {

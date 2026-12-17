@@ -81,8 +81,9 @@ impl VoxIceApp {
             },
             "opack" => {
                 let n = self.doc.models.len() as i32;
+                let t = self.selected_translation();
                 self.apply_scene_op("opack", |g| {
-                    *g = vox_core::world::pack_animation(n, [0, 0, 0]);
+                    *g = vox_core::world::pack_animation(n, t);
                     true
                 });
             }
@@ -108,24 +109,80 @@ impl VoxIceApp {
             }
             "oexpand" => match arg(1) {
                 Some("all") | Some("-1") => {
-                    self.collapsed_groups.clear();
+                    self.expand_all_groups();
                     self.status = "oexpand: all expanded".into();
                 }
                 Some("none") | Some("-2") => {
-                    if let Ok(g) = vox_core::scene::parse_scene(&self.doc.raw_chunks) {
-                        self.collapsed_groups = g
-                            .nodes
-                            .iter()
-                            .filter_map(|n| match n {
-                                vox_core::scene::Node::Group { id, .. } => Some(*id),
-                                _ => None,
-                            })
-                            .collect();
-                    }
+                    self.collapse_all_groups();
                     self.status = "oexpand: all collapsed".into();
                 }
                 _ => self.status = "oexpand: all|none".into(),
             },
+            "oalign" => {
+                // `oalign <axis> <min|center|max>` on the selected object.
+                let parsed = (|| {
+                    let axis = Self::axis_of(arg(1)?)?;
+                    let kind = match arg(2)? {
+                        "min" => vox_core::world::AlignKind::Min,
+                        "center" | "ctr" => vox_core::world::AlignKind::Center,
+                        "max" => vox_core::world::AlignKind::Max,
+                        _ => return None,
+                    };
+                    Some((axis, kind))
+                })();
+                match (parsed, self.selected_node) {
+                    (Some((axis, kind)), Some(id)) => {
+                        let g =
+                            vox_core::scene::parse_scene(&self.doc.raw_chunks).unwrap_or_default();
+                        let msize = self.selected_model_size(&g, id);
+                        self.apply_scene_op("oalign", |gr| {
+                            vox_core::world::align_transform_axis(gr, id, axis, kind, msize)
+                        });
+                    }
+                    _ => {
+                        self.status = "oalign needs axis + min|center|max (object selected)".into()
+                    }
+                }
+            }
+            "oflip" => match (arg(1).and_then(Self::axis_of), self.selected_node) {
+                (Some(axis), Some(id)) => {
+                    self.apply_scene_op("oflip", |g| vox_core::world::flip_transform(g, id, axis));
+                }
+                _ => self.status = "oflip needs axis (object selected)".into(),
+            },
+            "osel_layer" => match arg(1).and_then(|s| s.parse::<i32>().ok()) {
+                Some(layer) => {
+                    let g = vox_core::scene::parse_scene(&self.doc.raw_chunks).unwrap_or_default();
+                    let ids = vox_core::world::transforms_on_layer(&g, layer);
+                    self.multi_sel = ids.clone();
+                    if let Some(&first) = ids.first() {
+                        self.selected_node = Some(first);
+                    }
+                    self.status = format!("osel_layer {layer}: {} object(s)", ids.len());
+                }
+                None => self.status = "osel_layer needs a layer id".into(),
+            },
+            "s_patt" => match arg(1).and_then(|s| s.parse::<usize>().ok()) {
+                Some(mid) if mid < self.doc.models.len() => {
+                    // `s_patt <model>`: reference that model (no copy)
+                    // as the active pattern (side panel button logic).
+                    self.pattern_model = mid;
+                    self.status = format!("pattern references model {mid}");
+                }
+                _ => self.status = "s_patt needs a model index".into(),
+            },
+            "onewpatt" => {
+                // Place the active pattern model as a new object.
+                let mid = self.pattern_model as i32;
+                let layer = self.selected_layer;
+                self.apply_scene_op("onewpatt", move |g| {
+                    vox_core::world::add_object(g, mid, layer, [0, 0, 0]) >= 0
+                });
+            }
+            "ounion" => self.world_boolean(vox_core::world::BoolOp::Union),
+            "ointer" => self.world_boolean(vox_core::world::BoolOp::Intersect),
+            "osubtract" => self.world_boolean(vox_core::world::BoolOp::Subtract),
+            "oreplace" => self.world_boolean(vox_core::world::BoolOp::Replace),
             "aadd" => self.console_add_frame(),
             "adel" => self.console_delete_frame(),
             "arev" => {

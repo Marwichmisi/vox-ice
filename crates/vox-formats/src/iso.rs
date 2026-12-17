@@ -22,7 +22,7 @@ mod outline;
 
 /// ISO export parameters (reference plugin fields, §1.1).
 /// `Default` is the shipped `config.txt` configuration.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IsoParams {
     /// `size`: vertical step per `(x+y)` (loader clamp 1..=8).
     pub a: i32,

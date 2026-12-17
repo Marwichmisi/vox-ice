@@ -264,10 +264,33 @@ pub(super) fn cmd_export_slice(input: PathBuf, output: PathBuf) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn cmd_export_sprite2d(input: PathBuf, output: PathBuf) -> Result<()> {
+fn load_ref_config(path: &Option<PathBuf>) -> Result<Option<vox_formats::configtxt::RefConfig>> {
+    match path {
+        Some(p) => {
+            let text = std::fs::read_to_string(p)
+                .with_context(|| format!("reading config {}", p.display()))?;
+            Ok(Some(vox_formats::configtxt::parse_ref_config(&text)))
+        }
+        None => Ok(None),
+    }
+}
+
+pub(super) fn cmd_export_sprite2d(
+    input: PathBuf,
+    output: PathBuf,
+    config: Option<PathBuf>,
+) -> Result<()> {
     let (ice, _) = load(&input)?;
-    let png = vox_formats::volumes::export_sprite_2d_png(&ice.document, 16, true, false)
-        .context("2d sprite export")?;
+    let params = load_ref_config(&config)?
+        .map(|c| c.sprite2d_params())
+        .unwrap_or_default();
+    let png = vox_formats::volumes::export_sprite_2d_png(
+        &ice.document,
+        params.size_px,
+        params.shadow,
+        params.outline,
+    )
+    .context("2d sprite export")?;
     std::fs::write(&output, &png).with_context(|| format!("writing {}", output.display()))?;
     println!(
         "{} -> {} ({} bytes)",
@@ -278,9 +301,19 @@ pub(super) fn cmd_export_sprite2d(input: PathBuf, output: PathBuf) -> Result<()>
     Ok(())
 }
 
-pub(super) fn cmd_export_iso(input: PathBuf, output: PathBuf) -> Result<()> {
+pub(super) fn cmd_export_iso(
+    input: PathBuf,
+    output: PathBuf,
+    config: Option<PathBuf>,
+) -> Result<()> {
     let (ice, _) = load(&input)?;
-    let png = vox_formats::volumes::export_iso_png(&ice.document, 2, 4, 4).context("iso export")?;
+    let png = match load_ref_config(&config)? {
+        Some(cfg) => vox_formats::volumes::export_iso_png_ex(&ice.document, &cfg.iso_params())
+            .context("iso export")?,
+        None => {
+            vox_formats::volumes::export_iso_png(&ice.document, 2, 4, 4).context("iso export")?
+        }
+    };
     std::fs::write(&output, &png).with_context(|| format!("writing {}", output.display()))?;
     println!(
         "{} -> {} ({} bytes)",

@@ -129,6 +129,51 @@ impl VoxIceApp {
                 }
             }
         });
+        // HSV numeric fields (reference picker): H 0..360 deg,
+        // S/V 0..100 %. Editing any field re-derives RGB.
+        ui.horizontal(|ui| {
+            let mut hsv = super::edit_ops::rgb_to_hsv(
+                self.picker_color.r(),
+                self.picker_color.g(),
+                self.picker_color.b(),
+            );
+            let mut changed = false;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut hsv.0)
+                        .range(0.0..=360.0)
+                        .prefix("H "),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .add(
+                    egui::DragValue::new(&mut hsv.1)
+                        .range(0.0..=100.0)
+                        .prefix("S %"),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .add(
+                    egui::DragValue::new(&mut hsv.2)
+                        .range(0.0..=100.0)
+                        .prefix("V %"),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if changed {
+                let (r, g, b) = super::edit_ops::hsv_to_rgb(hsv.0, hsv.1, hsv.2);
+                self.picker_color = Color32::from_rgb(r, g, b);
+                self.commit_picker();
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             for i in 0..4 {
                 if ui.button(format!("Pal{i}")).clicked() {
@@ -154,42 +199,7 @@ impl VoxIceApp {
                 }
             }
             if ui.button(tr_key(&self.dict, "Sort Hue")).clicked() {
-                let mut entries: Vec<[u8; 4]> = self
-                    .doc
-                    .palette
-                    .entries()
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .map(|(_, c)| [c.r, c.g, c.b, c.a])
-                    .collect();
-                let hue = |e: &[u8; 4]| -> f32 {
-                    let (r, g, b) = (
-                        e[0] as f32 / 255.0,
-                        e[1] as f32 / 255.0,
-                        e[2] as f32 / 255.0,
-                    );
-                    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
-                    if mx == mn || e[3] == 0 {
-                        return 999.0;
-                    }
-                    let d = mx - mn;
-                    if mx == r {
-                        (60.0 * ((g - b) / d) % 360.0 + 360.0) % 360.0
-                    } else if mx == g {
-                        60.0 * ((b - r) / d) + 120.0
-                    } else {
-                        60.0 * ((r - g) / d) + 240.0
-                    }
-                };
-                entries.sort_by(|a, b| {
-                    hue(a)
-                        .partial_cmp(&hue(b))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
-                let mut full = vec![[0u8; 4]];
-                full.extend(entries);
-                self.apply_palette_entries(full, "Palette sort by hue");
+                self.sort_palette_by_hue();
             }
             if ui.button(tr_key(&self.dict, "Mask Unused")).clicked() {
                 let mut used = [false; 256];
@@ -215,22 +225,7 @@ impl VoxIceApp {
                 self.apply_palette_entries(entries, "Mask unused colors");
             }
             if ui.button(tr_key(&self.dict, "Random")).clicked() {
-                let mut state = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos() as u64)
-                    .unwrap_or(0x5EED)
-                    ^ self.doc.revision.wrapping_mul(0x9E37_79B9);
-                let mut next = || {
-                    state = state
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
-                    (state >> 33) as u8
-                };
-                let mut entries = vec![[0u8; 4]];
-                for _ in 1..256 {
-                    entries.push([next(), next(), next(), 255]);
-                }
-                self.apply_palette_entries(entries, "Random palette");
+                self.randomize_palette();
             }
         });
         ui.horizontal_wrapped(|ui| {

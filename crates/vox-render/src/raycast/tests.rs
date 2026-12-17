@@ -37,3 +37,43 @@ fn single_voxel_visible_and_deterministic() {
     assert!(non_bg > 0, "voxel must be visible");
     assert_eq!(silhouette_iou(&a, &b, [24, 26, 32, 255]), 1.0);
 }
+
+#[test]
+fn lego_inset_shrinks_voxel_silhouette() {
+    let (m, p) = setup();
+    let cam = frame_camera(&m, 45.0, 35.0, 50.0);
+    let solid = render_model(&m, &p, &cam, 64, 48, &RenderOpts::default());
+    let lego = render_model(
+        &m,
+        &p,
+        &cam,
+        64,
+        48,
+        &RenderOpts {
+            cell_inset: 0.4,
+            ..Default::default()
+        },
+    );
+    let is_fg = |f: &crate::Frame| {
+        f.rgba
+            .chunks(4)
+            .filter(|px| *px != [24, 26, 32, 255] && *px != [96, 90, 80, 255])
+            .count()
+    };
+    let (a, b) = (is_fg(&solid), is_fg(&lego));
+    assert!(a > 0 && b > 0, "voxel visible in both modes ({a} vs {b})");
+    assert!(b < a, "lego inset must shrink the silhouette ({b} !< {a})");
+    // Inset 0 is exactly the solid cube (default equivalence).
+    let again = render_model(
+        &m,
+        &p,
+        &cam,
+        64,
+        48,
+        &RenderOpts {
+            cell_inset: 0.0,
+            ..Default::default()
+        },
+    );
+    assert_eq!(again, solid);
+}

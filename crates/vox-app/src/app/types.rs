@@ -34,6 +34,9 @@ pub(super) enum WorldBrush {
     Marquee,
     Wrap,
     Pattern,
+    /// Click an object to duplicate it beside itself (matrix W-09
+    /// "move/duplicate" brushes; key D in world mode).
+    Duplicate,
 }
 
 /// Marquee select flavour (reference `b_msel`): screen rect, brush

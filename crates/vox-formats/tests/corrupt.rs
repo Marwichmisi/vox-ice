@@ -207,3 +207,100 @@ fn mutated_real_fixtures_never_panic() {
     }
     assert!(checked > 0, "no fixtures in {dir}");
 }
+
+#[test]
+fn hdr_and_png_truncations_reject_cleanly() {
+    // Valid synthetic flat RGBE (width 4 < 8, no RLE).
+    let mut hdr: Vec<u8> = Vec::new();
+    hdr.extend_from_slice(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n");
+    for _ in 0..8 {
+        hdr.extend_from_slice(&[128, 64, 32, 129]);
+    }
+    assert!(vox_formats::hdr::parse_hdr(&hdr).is_ok());
+    for cut in [0usize, 5, 20, hdr.len() / 2, hdr.len() - 1] {
+        let slice = hdr[..cut].to_vec();
+        let r = std::panic::catch_unwind(move || vox_formats::hdr::parse_hdr(&slice));
+        assert!(r.is_ok(), "hdr truncated at {cut} panicked");
+        assert!(r.unwrap().is_err(), "hdr truncated at {cut} must fail");
+    }
+    // Valid palette PNG truncated at every structural boundary.
+    let pal = vox_core::Palette::default();
+    let png = vox_formats::palette_png::palette_to_png(&pal).unwrap();
+    assert!(vox_formats::palette_png::parse_palette_png(&png).is_ok());
+    for cut in [0usize, 8, 16, 33, png.len() / 2] {
+        let slice = png[..cut].to_vec();
+        let r =
+            std::panic::catch_unwind(move || vox_formats::palette_png::parse_palette_png(&slice));
+        assert!(r.is_ok(), "png truncated at {cut} panicked");
+        assert!(r.unwrap().is_err(), "png truncated at {cut} must fail");
+    }
+    // Missing final CRC byte of the IEND chunk: the `image` decoder
+    // tolerates it (pixel data is complete). Accept either a clean
+    // rejection or the identical palette — never a panic, never
+    // silently altered pixels.
+    let slice = png[..png.len() - 1].to_vec();
+    let r = std::panic::catch_unwind(move || vox_formats::palette_png::parse_palette_png(&slice));
+    assert!(r.is_ok(), "png truncated at len-1 panicked");
+    if let Ok(back) = r.unwrap() {
+        assert_eq!(back, pal, "tolerated truncation must not alter pixels");
+    }
+    // RLE-encoded HDR (width >= 8) round-trip via flat fallback is
+    // covered by shipped files when present; here a truncated RLE
+    // header must still fail cleanly.
+    let mut rle: Vec<u8> = Vec::new();
+    rle.extend_from_slice(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 16\n");
+    rle.extend_from_slice(&[2, 2, 0, 16]);
+    let r = std::panic::catch_unwind(move || vox_formats::hdr::parse_hdr(&rle));
+    assert!(r.is_ok(), "hdr RLE truncation panicked");
+    assert!(r.unwrap().is_err(), "truncated RLE scanline must fail");
+}
+
+#[test]
+fn obj_sprite_textcomp_garbage_rejects_and_keeps_document() {
+    use vox_core::Palette;
+    // OBJ: empty / face-less / malformed-index text -> Err, no panic.
+    let pal = Palette::default();
+    let opts = vox_formats::mesh::MeshOptions::default();
+    for bad in [
+        "",
+        "not an obj file\n",
+        "v 0 0 0\nf 1 2 3\n",
+        "f a b c\n",
+        "v x y z\nf 1/2/3 4/5/6 7/8/9\n",
+    ] {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            vox_formats::obj_import::import_obj_voxelize(bad, &opts, &pal)
+        }));
+        assert!(r.is_ok(), "obj import panicked on {bad:?}");
+        assert!(r.unwrap().is_err(), "obj garbage must fail: {bad:?}");
+    }
+    // Sprite: garbage bytes in both declared formats -> Err.
+    for fmt in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
+        let mut p = Palette::default();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            vox_formats::sprite::parse_sprite(&[0xABu8; 32], fmt, &mut p)
+        }));
+        assert!(r.is_ok(), "sprite parse panicked");
+        assert!(r.unwrap().is_err(), "sprite garbage must fail");
+    }
+    // Text components: unknown kind / garbage leave the document intact.
+    let mut doc = Document::default();
+    doc.models.push(Model::new([2, 2, 2]).unwrap());
+    let before = doc.clone();
+    for (kind, text) in [
+        ("bogus", "anything"),
+        ("mtl", "\u{0}\u{1} binary junk \u{fffd}"),
+        ("camera", "not a camera line at all"),
+    ] {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut d = before.clone();
+            let res = vox_formats::textcomp::import_component(&mut d, kind, text);
+            (res, d)
+        }));
+        assert!(r.is_ok(), "textcomp import panicked for {kind}");
+        let (res, after) = r.unwrap();
+        if res.is_err() {
+            assert_eq!(after, before, "document mutated on failed {kind} import");
+        }
+    }
+}

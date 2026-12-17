@@ -91,9 +91,21 @@ enum Cmd {
     /// Export the slice-stack PNG (o slice).
     ExportSlice { input: PathBuf, output: PathBuf },
     /// Export the 2D front sprite PNG (io_2d, 16px voxels).
-    ExportSprite2d { input: PathBuf, output: PathBuf },
+    ExportSprite2d {
+        input: PathBuf,
+        output: PathBuf,
+        /// Optional reference `config.txt` for `io_2d` parameters.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
     /// Export the isometric sprite PNG (io_iso, 4 views).
-    ExportIso { input: PathBuf, output: PathBuf },
+    ExportIso {
+        input: PathBuf,
+        output: PathBuf,
+        /// Optional reference `config.txt` for `io_iso` parameters.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
     /// Import an OBJ mesh by voxelization (palette PNG sidecar if present).
     ImportObj { input: PathBuf, output: PathBuf },
     /// Import a PNG/JPEG sprite as a flat voxel model.

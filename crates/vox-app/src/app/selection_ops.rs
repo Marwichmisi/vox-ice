@@ -254,21 +254,10 @@ impl VoxIceApp {
                 }
             }
             if ui.button(tr_key(&self.dict, "Copy Transform")).clicked() {
-                if let Some(id) = self.selected_node {
-                    if let Some(vox_core::scene::Node::Transform { frames, .. }) = graph.node(id) {
-                        if let Some(f) = frames.first() {
-                            self.copied_transform = Some((f.rotation, f.translation));
-                            self.status = "transform copied".into();
-                        }
-                    }
-                }
+                self.world_copy_transform();
             }
             if ui.button(tr_key(&self.dict, "Paste Transform")).clicked() {
-                if let (Some(id), Some((rot, tr))) = (self.selected_node, self.copied_transform) {
-                    self.apply_scene_op("Paste Transform", |g| {
-                        vox_core::world::set_transform_frame0(g, id, rot, tr)
-                    });
-                }
+                self.world_paste_transform();
             }
             if ui.button(tr_key(&self.dict, "Bring First")).clicked() {
                 if let Some(id) = self.selected_node {

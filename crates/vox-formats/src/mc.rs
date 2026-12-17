@@ -198,7 +198,7 @@ fn fmt_g(x: f32) -> String {
 pub fn export_mc_ply(model: &Model, palette: &Palette, opts: &MeshOptions) -> String {
     let mesh = marching_cubes(model, palette, opts);
     let mut ply =
-        String::from("ply\nformat ascii 1.0\ncomment : Vox Ice exporter (Marching Cubes)\n");
+        String::from("ply\nformat ascii 1.0\ncomment : model\ncomment : MagicaVoxel @ Ephtracy\n");
     ply.push_str(&format!("element vertex {}\n", mesh.verts.len()));
     ply.push_str("property float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\n");
     ply.push_str(&format!("element face {}\n", mesh.faces.len()));

@@ -307,8 +307,9 @@ impl VoxIceApp {
         ui.horizontal_wrapped(|ui| {
             if ui.button(tr_key(&self.dict, "Pack Animation")).clicked() {
                 let n = self.doc.models.len() as i32;
+                let t = self.selected_translation();
                 self.apply_scene_op("Pack Animation", |g| {
-                    *g = vox_core::world::pack_animation(n, [0, 0, 0]);
+                    *g = vox_core::world::pack_animation(n, t);
                     true
                 });
             }

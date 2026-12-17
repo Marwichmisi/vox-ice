@@ -151,16 +151,21 @@ fn world_boolean_union_through_app() {
 fn world_object_clipboard_deep_paste() {
     let (mut app, t1, _t2) = two_object_app();
     app.world_copy_object(true);
-    assert!(app.obj_clipboard.is_some());
+    assert!(!app.obj_clipboards.is_empty());
     let nodes_before = vox_core::scene::parse_scene(&app.doc.raw_chunks)
         .map(|g| g.nodes.len())
         .unwrap_or(0);
     app.world_paste_object();
-    assert_eq!(app.doc.models.len(), 3, "deep paste clones the model");
+    assert_eq!(
+        app.obj_clipboards.len(),
+        2,
+        "selected + multi-selected copied"
+    );
+    assert_eq!(app.doc.models.len(), 4, "deep paste clones both models");
     let nodes_after = vox_core::scene::parse_scene(&app.doc.raw_chunks)
         .map(|g| g.nodes.len())
         .unwrap_or(0);
-    assert_eq!(nodes_after, nodes_before + 2);
+    assert_eq!(nodes_after, nodes_before + 4);
     assert_ne!(app.selected_node, Some(t1));
 }
 
@@ -281,9 +286,13 @@ fn world_boolean_rotated_ops() {
 fn console_world_commands_copy_paste_and_astep() {
     let (mut app, t1, _t2) = two_object_app();
     app.exec_console("ocopy");
-    assert!(app.obj_clipboard.is_some(), "status: {}", app.status);
+    assert!(!app.obj_clipboards.is_empty(), "status: {}", app.status);
     app.exec_console("opaste");
-    assert_eq!(app.doc.models.len(), 3, "deep paste clones model");
+    assert_eq!(
+        app.doc.models.len(),
+        4,
+        "deep paste clones both copied models"
+    );
     assert_ne!(app.selected_node, Some(t1));
 
     // astep over a packed animation.
@@ -483,6 +492,34 @@ fn console_pal_mask_and_sort() {
 }
 
 #[test]
+fn palette_sort_remaps_voxel_indices() {
+    let mut app = VoxIceApp::default();
+    app.doc.palette.set(2, Rgba::new(0, 0, 255, 255));
+    app.doc.palette.set(3, Rgba::new(255, 0, 0, 255));
+    app.apply_edit(0, vec![edit(0, 0, 0, 2), edit(1, 0, 0, 3)]);
+    app.sort_palette_by_hue();
+    let i0 = app.doc.models[0].get(0, 0, 0).unwrap();
+    let i1 = app.doc.models[0].get(1, 0, 0).unwrap();
+    assert_eq!(
+        app.doc.palette.get(i0),
+        Rgba::new(0, 0, 255, 255),
+        "blue stays blue"
+    );
+    assert_eq!(
+        app.doc.palette.get(i1),
+        Rgba::new(255, 0, 0, 255),
+        "red stays red"
+    );
+    let before: Vec<Rgba> = app.doc.palette.entries().to_vec();
+    app.randomize_palette();
+    assert_ne!(
+        app.doc.palette.entries(),
+        before.as_slice(),
+        "randomize changes entries"
+    );
+}
+
+#[test]
 fn olevel_enter_leave_and_ground() {
     // pack_animation(1): root T0 -> G1 -> leaf T2 -> shape S3.
     let mut app = VoxIceApp::default();
@@ -513,7 +550,7 @@ fn olevel_enter_leave_and_ground() {
 fn world_ref_paste_shares_model_and_cut_removes() {
     let (mut app, t1, _t2) = two_object_app();
     app.world_copy_object(false);
-    let clip = app.obj_clipboard.as_ref().unwrap();
+    let clip = app.obj_clipboards.first().unwrap();
     assert!(!clip.deep);
     let models_before = app.doc.models.len();
     app.world_paste_object();
@@ -528,9 +565,348 @@ fn world_ref_paste_shares_model_and_cut_removes() {
         .map(|g| g.nodes.len())
         .unwrap_or(0);
     app.world_cut_object();
-    assert!(app.obj_clipboard.as_ref().map(|c| !c.deep).unwrap_or(false));
+    assert!(
+        app.obj_clipboards.iter().all(|c| !c.deep),
+        "cut copies references"
+    );
     let nodes_after = vox_core::scene::parse_scene(&app.doc.raw_chunks)
         .map(|g| g.nodes.len())
         .unwrap_or(0);
-    assert_eq!(nodes_after, nodes_before - 2, "transform+shape removed");
+    assert_eq!(nodes_after, nodes_before - 4, "both copied pairs removed");
+}
+
+#[test]
+fn copy_paste_transform_roundtrip() {
+    let (mut app, t1, _t2) = two_object_app();
+    app.apply_scene_op("rot", |g| vox_core::world::rotate_transform(g, t1, 2, 1));
+    app.world_copy_transform();
+    assert!(app.copied_transform.is_some());
+    // Reset rotation+translation, then paste restores both.
+    app.apply_scene_op("reset", |g| {
+        vox_core::world::set_transform_frame0(g, t1, [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [9, 9, 9])
+    });
+    app.world_paste_transform();
+    let g = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    match g.node(t1) {
+        Some(vox_core::scene::Node::Transform { frames, .. }) => {
+            assert_eq!(frames[0].rotation, vox_core::world::quarter_turn(2, 1));
+            assert_eq!(frames[0].translation, [0, 0, 0]);
+        }
+        _ => panic!("leaf must be transform"),
+    }
+}
+
+#[test]
+fn expand_collapse_all_groups() {
+    let mut app = VoxIceApp::default();
+    app.doc.models = vec![Model::new([2, 2, 2]).unwrap()];
+    let g = vox_core::world::pack_animation(1, [0, 0, 0]);
+    app.doc.raw_chunks = vox_core::world::with_scene_chunks(vec![], &g);
+    app.collapse_all_groups();
+    assert!(app.collapsed_groups.contains(&1), "group 1 collapsed");
+    app.expand_all_groups();
+    assert!(app.collapsed_groups.is_empty());
+}
+
+#[test]
+fn hsv_roundtrip_and_clamping() {
+    use super::edit_ops::{hsv_to_rgb, rgb_to_hsv};
+    // Pure red / green / blue / gray round-trip within +-1.
+    for (r, g, b) in [
+        (255u8, 0u8, 0u8),
+        (0, 255, 0),
+        (0, 0, 255),
+        (128, 128, 128),
+        (10, 200, 90),
+    ] {
+        let (h, s, v) = rgb_to_hsv(r, g, b);
+        assert!((0.0..=360.0).contains(&h), "hue in range");
+        assert!((0.0..=100.0).contains(&s) && (0.0..=100.0).contains(&v));
+        let (r2, g2, b2) = hsv_to_rgb(h, s, v);
+        assert!((r as i32 - r2 as i32).abs() <= 1, "r {r} vs {r2}");
+        assert!((g as i32 - g2 as i32).abs() <= 1, "g {g} vs {g2}");
+        assert!((b as i32 - b2 as i32).abs() <= 1, "b {b} vs {b2}");
+    }
+    assert_eq!(hsv_to_rgb(360.0, 100.0, 100.0), (255, 0, 0), "hue wraps");
+    assert_eq!(hsv_to_rgb(0.0, 0.0, 50.0), (128, 128, 128));
+}
+
+#[test]
+fn dict_covers_every_ui_key() {
+    // G-04: every tr_key("...") literal in vox-app sources must have
+    // an entry in config/dict.txt (values may be empty translations).
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dict_path = root.join("../../config/dict.txt");
+    let dict_text = std::fs::read_to_string(&dict_path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dict_path.display()));
+    let mut dict_keys = std::collections::HashSet::new();
+    for line in dict_text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix('"') {
+            if let Some(end) = rest.find('"') {
+                dict_keys.insert(rest[..end].to_string());
+            }
+        }
+    }
+    assert!(!dict_keys.is_empty(), "dict.txt parsed no keys");
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("rs")
+                && p.file_name().and_then(|n| n.to_str()) != Some("tests.rs")
+            {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&root.join("src"), &mut files);
+    let mut used = std::collections::HashSet::new();
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap_or_default();
+        // Normalize whitespace so multi-line tr_key(\n &dict,\n "K") matches.
+        let flat: String = text
+            .chars()
+            .map(|c| if c.is_whitespace() { ' ' } else { c })
+            .collect();
+        let mut rest = flat.as_str();
+        while let Some(i) = rest.find("tr_key(&self.dict,") {
+            rest = &rest[i + "tr_key(&self.dict,".len()..];
+            let rest = rest.trim_start();
+            if let Some(q) = rest.strip_prefix('"') {
+                if let Some(end) = q.find('"') {
+                    used.insert(q[..end].to_string());
+                }
+            }
+        }
+    }
+    assert!(!used.is_empty(), "no tr_key call sites found");
+    let missing: Vec<&String> = used.difference(&dict_keys).collect();
+    assert!(missing.is_empty(), "dict.txt missing keys: {missing:?}");
+}
+
+#[test]
+fn console_g01_family_layers_align_flip_opos() {
+    let (mut app, t1, _t2) = two_object_app();
+    // Layers: ensure + rename/colour/hide/sort through console.
+    app.exec_console("lay_name 0 Base");
+    app.exec_console("lay_col 0 10 20 30");
+    let g = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    assert!(
+        g.layers
+            .iter()
+            .any(|l| l.name() == Some("Base") && l.color() == Some([10, 20, 30])),
+        "lay_name/lay_col: {g:?}"
+    );
+    app.exec_console("lay_vis 0 0");
+    let g = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    assert!(
+        g.layers.iter().any(|l| l.is_hidden()),
+        "lay_vis 0 hides layer 0"
+    );
+    app.exec_console("lay_vis 0 1");
+    app.exec_console("lay_sort");
+    // Object ops on the selected transform.
+    app.exec_console("set opos_x 5");
+    let g = vox_core::scene::parse_scene(&app.doc.raw_chunks).unwrap();
+    match g.node(t1) {
+        Some(vox_core::scene::Node::Transform { frames, .. }) => {
+            assert_eq!(frames[0].translation[0], 5, "set opos_x");
+        }
+        _ => panic!("leaf must be transform"),
+    }
+    app.exec_console("oalign x min");
+    app.exec_console("oflip y");
+    app.exec_console("osel_layer 0");
+    assert!(
+        !app.multi_sel.is_empty(),
+        "osel_layer selects layer objects"
+    );
+    // Boolean aliases delegate to the same world boolean path.
+    let models_before = app.doc.models.len();
+    app.exec_console("ounion");
+    assert_eq!(
+        app.doc.models.len(),
+        models_before + 1,
+        "ounion appends result"
+    );
+}
+
+#[test]
+fn console_g01_family_prim_selcol_pal_cam_task() {
+    let mut app = VoxIceApp::default();
+    app.doc.models = vec![Model::new([9, 9, 9]).unwrap()];
+    app.selected = 4;
+    app.exec_console("prim elli 2");
+    assert!(
+        app.doc.models[0].voxel_count() > 0,
+        "prim elli stamps voxels"
+    );
+    let n = app.doc.models[0].voxel_count();
+    app.exec_console("sel_col 4");
+    assert_eq!(app.selection.len(), n, "sel_col selects stamped voxels");
+    app.exec_console("pal_sel 7");
+    assert_eq!(app.selected, 7);
+    app.exec_console("pal_set 7 FF0000");
+    assert_eq!(app.doc.palette.get(7), Rgba::new(255, 0, 0, 255));
+    app.exec_console("pal_add 7 -55 0 0");
+    assert_eq!(app.doc.palette.get(7), Rgba::new(200, 0, 0, 255));
+    app.exec_console("pal_mul 7 0.5");
+    assert_eq!(app.doc.palette.get(7), Rgba::new(100, 0, 0, 255));
+    // Camera slots through the console.
+    app.camera.azimuth_deg = 12.0;
+    app.exec_console("cam save 3");
+    app.camera.azimuth_deg = 99.0;
+    app.exec_console("cam load 3");
+    assert_eq!(app.camera.azimuth_deg, 12.0);
+    // Task play flips the PT state without rendering synchronously.
+    app.exec_console("task play");
+    assert!(app.pt_playing && app.render_pt);
+    app.exec_console("task stop");
+    assert!(!app.pt_playing);
+    // Pattern reference / place aliases.
+    app.exec_console("s_patt 0");
+    assert_eq!(app.pattern_model, 0);
+}
+
+#[test]
+fn edge_darken_only_touches_strong_gradients() {
+    // Uniform frame: untouched. Hard black/white edge: edge pixels darken.
+    let mut uni = vox_render::Frame {
+        width: 5,
+        height: 5,
+        rgba: [128, 128, 128, 255].repeat(25),
+    };
+    let orig = uni.clone();
+    super::render_frame::edge_darken(&mut uni);
+    assert_eq!(uni, orig, "uniform frame must be unchanged");
+    let mut f = vox_render::Frame {
+        width: 6,
+        height: 5,
+        rgba: vec![0u8; 6 * 5 * 4],
+    };
+    for y in 0..5 {
+        for x in 3..6 {
+            let o = (y * 6 + x) * 4;
+            f.rgba[o..o + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+        let o = (y * 6 + 2) * 4;
+        f.rgba[o] = 255;
+        f.rgba[o + 1] = 255;
+        f.rgba[o + 2] = 255;
+        f.rgba[o + 3] = 255;
+    }
+    super::render_frame::edge_darken(&mut f);
+    let edge_px = f.rgba[(2 * 6 + 2) * 4];
+    assert!(edge_px < 255, "strong edge pixel darkened (got {edge_px})");
+    let flat_px = f.rgba[(2 * 6) * 4];
+    assert_eq!(flat_px, 0, "flat black region unchanged");
+}
+
+#[test]
+fn world_boolean_rotated_replace() {
+    use vox_core::world::BoolOp;
+    let (mut app, _t1, _t2) = rotated_two_object_app();
+    app.world_boolean(BoolOp::Replace);
+    let r = &app.doc.models[2];
+    assert_eq!(r.voxel_count(), 2, "replace keeps A outside B, B inside");
+    assert_eq!(r.get(0, 0, 0).unwrap(), 2, "A-only cell keeps A colour");
+    assert_eq!(r.get(1, 0, 0).unwrap(), 3, "overlap cell takes B colour");
+}
+
+#[test]
+fn pattern_create_match_and_load_ice() {
+    // Create from selection.
+    let mut app = VoxIceApp::default();
+    app.doc.models = vec![Model::new([4, 4, 4]).unwrap()];
+    app.apply_edit(0, vec![edit(1, 1, 1, 5), edit(2, 1, 1, 5)]);
+    app.selection = [(1, 1, 1), (2, 1, 1)].into_iter().collect();
+    app.selection_model = 0;
+    let before = app.doc.models.len();
+    app.create_pattern_from_selection();
+    assert_eq!(app.doc.models.len(), before + 1, "pattern model appended");
+    assert_eq!(app.pattern_model, before, "pattern points at new model");
+    assert_eq!(app.doc.models[app.pattern_model].voxel_count(), 2);
+    // Match palette: source red at idx5 -> doc red at idx1.
+    let mut src = vox_core::Palette::default();
+    src.set(5, Rgba::new(255, 0, 0, 255));
+    app.pattern_palette = Some(src);
+    app.doc.palette.set(1, Rgba::new(254, 1, 1, 255));
+    app.match_pattern_palette();
+    assert_eq!(
+        app.doc.models[app.pattern_model].get(0, 0, 0).unwrap(),
+        1,
+        "matched to nearest doc colour"
+    );
+    // Load pattern from a temp .ice file.
+    let dir = std::env::temp_dir().join(format!("voxice-pattern-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("pat.ice");
+    let ice = vox_ice::IceDocument {
+        document: app.doc.clone(),
+        extra_sections: vec![],
+        warnings: vec![],
+    };
+    std::fs::write(&path, vox_ice::write_ice(&ice)).unwrap();
+    let n_models = app.doc.models.len();
+    app.load_pattern_file_from(&path);
+    assert_eq!(app.doc.models.len(), n_models + 1, "ice pattern appended");
+    assert_eq!(
+        app.pattern_model, n_models,
+        "pattern_model updated to loaded model"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gizmo_selection_rotates_all_axes() {
+    for kind in ["rot_x", "rot_y", "rot_z"] {
+        let mut app = VoxIceApp::default();
+        app.doc.models = vec![Model::new([4, 4, 4]).unwrap()];
+        app.apply_edit(0, vec![edit(1, 1, 1, 5), edit(2, 1, 1, 6)]);
+        app.selection_model = 0;
+        app.selection = [(1, 1, 1), (2, 1, 1)].into_iter().collect();
+        app.gizmo_selection(kind);
+        assert_eq!(app.doc.models[0].voxel_count(), 2, "{kind} preserves count");
+        let idxs: Vec<u8> = app.doc.models[0].voxels().map(|v| v.index).collect();
+        assert!(
+            idxs.contains(&5) && idxs.contains(&6),
+            "{kind} preserves colours"
+        );
+    }
+    // rot_z swaps the two cells in the 2x1 bbox.
+    let mut app = VoxIceApp::default();
+    app.doc.models = vec![Model::new([4, 4, 4]).unwrap()];
+    app.apply_edit(0, vec![edit(1, 1, 1, 5), edit(2, 1, 1, 6)]);
+    app.selection_model = 0;
+    app.selection = [(1, 1, 1), (2, 1, 1)].into_iter().collect();
+    app.gizmo_selection("rot_z");
+    // 2x1 bbox rotates to 1x2 anchored at lo: (1,1)->(1,1), (2,1)->(1,2).
+    assert_eq!(app.doc.models[0].get(1, 1, 1).unwrap(), 5);
+    assert_eq!(app.doc.models[0].get(1, 2, 1).unwrap(), 6);
+}
+
+#[test]
+fn task_photo_and_console_obj_write_files() {
+    let dir = std::env::temp_dir().join(format!("voxice-export-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = VoxIceApp::default();
+    app.doc.models = vec![Model::new([4, 4, 4]).unwrap()];
+    app.apply_edit(0, vec![edit(1, 1, 1, 3)]);
+    app.prefs.export_dir = dir.to_string_lossy().into_owned();
+    app.render_size = 64;
+    app.exec_console("task photo");
+    assert!(
+        dir.join("photo.png").is_file(),
+        "task photo writes photo.png"
+    );
+    app.exec_console("o obj");
+    assert!(dir.join("model.obj").is_file(), "o obj writes model.obj");
+    assert!(dir.join("model.mtl").is_file(), "o obj writes model.mtl");
+    app.exec_console("o mc");
+    assert!(dir.join("model.ply").is_file(), "o mc writes model.ply");
+    let _ = std::fs::remove_dir_all(&dir);
 }

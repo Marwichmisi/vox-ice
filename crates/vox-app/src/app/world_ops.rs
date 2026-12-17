@@ -329,6 +329,64 @@ impl VoxIceApp {
         }
         self.status = format!("world marquee: {} object(s)", self.multi_sel.len());
     }
+
+    /// Copy the selected transform's frame-0 rotation+translation.
+    pub(super) fn world_copy_transform(&mut self) {
+        let Some(id) = self.selected_node else { return };
+        let Ok(g) = vox_core::scene::parse_scene(&self.doc.raw_chunks) else {
+            return;
+        };
+        if let Some(vox_core::scene::Node::Transform { frames, .. }) = g.node(id) {
+            if let Some(f) = frames.first() {
+                self.copied_transform = Some((f.rotation, f.translation));
+                self.status = "transform copied".into();
+            }
+        }
+    }
+
+    /// Paste the copied transform onto the selected transform.
+    pub(super) fn world_paste_transform(&mut self) {
+        if let (Some(id), Some((rot, tr))) = (self.selected_node, self.copied_transform) {
+            self.apply_scene_op("Paste Transform", |g| {
+                vox_core::world::set_transform_frame0(g, id, rot, tr)
+            });
+        }
+    }
+
+    /// Frame-0 translation of the selected transform (or origin).
+    pub(super) fn selected_translation(&self) -> [i32; 3] {
+        let Some(id) = self.selected_node else {
+            return [0; 3];
+        };
+        vox_core::scene::parse_scene(&self.doc.raw_chunks)
+            .ok()
+            .and_then(|g| match g.node(id) {
+                Some(vox_core::scene::Node::Transform { frames, .. }) => {
+                    frames.first().map(|f| f.translation)
+                }
+                _ => None,
+            })
+            .unwrap_or([0; 3])
+    }
+
+    /// Expand every outline group (`oexpand all`).
+    pub(super) fn expand_all_groups(&mut self) {
+        self.collapsed_groups.clear();
+    }
+
+    /// Collapse every outline group (`oexpand none`).
+    pub(super) fn collapse_all_groups(&mut self) {
+        if let Ok(g) = vox_core::scene::parse_scene(&self.doc.raw_chunks) {
+            self.collapsed_groups = g
+                .nodes
+                .iter()
+                .filter_map(|n| match n {
+                    vox_core::scene::Node::Group { id, .. } => Some(*id),
+                    _ => None,
+                })
+                .collect();
+        }
+    }
 }
 
 /// Parent node id of `id` (group for children, transform for its

@@ -4,142 +4,184 @@
 use super::*;
 
 impl VoxIceApp {
-    /// Copy the selected leaf object (`ocopy` deep / `ocopy ref`).
+    /// Copy the selected leaf objects (`ocopy` deep / `ocopy ref`):
+    /// the primary selection plus every multi-selected leaf object.
     pub(super) fn world_copy_object(&mut self, deep: bool) {
-        let Some(id) = self.selected_node else {
+        let mut targets: Vec<i32> = Vec::new();
+        if let Some(id) = self.selected_node {
+            targets.push(id);
+        }
+        for id in &self.multi_sel {
+            if !targets.contains(id) {
+                targets.push(*id);
+            }
+        }
+        if targets.is_empty() {
             self.status = "copy object: select an object first".into();
             return;
-        };
+        }
         let Ok(g) = vox_core::scene::parse_scene(&self.doc.raw_chunks) else {
             return;
         };
-        let Some(vox_core::scene::Node::Transform { child_id, .. }) = g.node(id).cloned() else {
-            self.status = "copy object: selection is not an object".into();
+        let mut clips: Vec<ObjClipboard> = Vec::new();
+        for id in targets {
+            let Some(vox_core::scene::Node::Transform { child_id, .. }) = g.node(id).cloned()
+            else {
+                continue;
+            };
+            let Some(shape) = g.node(child_id).cloned() else {
+                continue;
+            };
+            let vox_core::scene::Node::Shape { models, .. } = &shape else {
+                continue;
+            };
+            let Some(&(src_model_id, _)) = models.first() else {
+                continue;
+            };
+            let Some(model) = self.doc.models.get(src_model_id as usize).cloned() else {
+                continue;
+            };
+            let parent_group = g.nodes.iter().find_map(|n| {
+                if let vox_core::scene::Node::Group {
+                    id: gid, children, ..
+                } = n
+                {
+                    children.contains(&id).then_some(*gid)
+                } else {
+                    None
+                }
+            });
+            clips.push(ObjClipboard {
+                transform: g.node(id).unwrap().clone(),
+                shape,
+                model,
+                src_model_id,
+                parent_group,
+                deep,
+            });
+        }
+        if clips.is_empty() {
+            self.status = "copy object: selection has no leaf objects".into();
             return;
-        };
-        let Some(shape) = g.node(child_id).cloned() else {
-            return;
-        };
-        let vox_core::scene::Node::Shape { models, .. } = &shape else {
-            self.status = "copy object: selection is not an object".into();
-            return;
-        };
-        let Some(&(src_model_id, _)) = models.first() else {
-            return;
-        };
-        let Some(model) = self.doc.models.get(src_model_id as usize).cloned() else {
-            return;
-        };
-        let parent_group = g.nodes.iter().find_map(|n| {
-            if let vox_core::scene::Node::Group {
-                id: gid, children, ..
-            } = n
-            {
-                children.contains(&id).then_some(*gid)
-            } else {
-                None
-            }
-        });
-        self.obj_clipboard = Some(ObjClipboard {
-            transform: g.node(id).unwrap().clone(),
-            shape,
-            model,
-            src_model_id,
-            parent_group,
-            deep,
-        });
+        }
+        let n = clips.len();
+        self.obj_clipboards = clips;
         self.status = if deep {
-            "object copied".into()
+            format!("{n} object(s) copied")
         } else {
-            "object reference copied".into()
+            format!("{n} object reference(s) copied")
         };
     }
 
-    /// Paste a copied object (`opaste`): deep pastes clone the model,
-    /// reference pastes share the source model.
+    /// Paste the copied objects (`opaste`): deep pastes clone each
+    /// model, reference pastes share the source models.
     pub(super) fn world_paste_object(&mut self) {
-        let Some(clip) = self.obj_clipboard.clone() else {
+        if self.obj_clipboards.is_empty() {
             self.status = "paste object: clipboard empty".into();
             return;
-        };
-        let new_mid = if clip.deep {
-            let size = clip.model.size();
-            let voxels: Vec<VoxelEdit> = clip
-                .model
-                .voxels()
-                .map(|v| VoxelEdit {
-                    x: v.x,
-                    y: v.y,
-                    z: v.z,
-                    index: v.index,
-                })
-                .collect();
-            if vox_core::apply(
-                &mut self.doc,
-                &mut self.journal,
-                &Command::AddModel { size },
-            )
-            .is_err()
-            {
-                self.status = "paste object: model add refused".into();
-                return;
-            }
-            let nid = (self.doc.models.len() - 1) as i32;
-            let _ = vox_core::apply(
-                &mut self.doc,
-                &mut self.journal,
-                &Command::ReplaceModel {
-                    model: nid as usize,
-                    size,
-                    voxels,
-                },
-            );
-            nid
-        } else {
-            clip.src_model_id
-        };
-        let mut new_tid: Option<i32> = None;
-        self.apply_scene_op("Paste object", |g| {
-            let max_id = g.nodes.iter().map(|n| n.id()).max().unwrap_or(-1);
-            let (tid, sid) = (max_id + 1, max_id + 2);
-            let mut transform = clip.transform.clone();
-            if let vox_core::scene::Node::Transform {
-                id: t, child_id, ..
-            } = &mut transform
-            {
-                *t = tid;
-                *child_id = sid;
-            }
-            let mut shape = clip.shape.clone();
-            if let vox_core::scene::Node::Shape { id: s, models, .. } = &mut shape {
-                *s = sid;
-                for m in models.iter_mut() {
-                    m.0 = new_mid;
-                }
-            }
-            g.nodes.push(shape);
-            g.nodes.push(transform);
-            if let Some(pg) = clip.parent_group {
-                if let Some(vox_core::scene::Node::Group { children, .. }) =
-                    g.nodes.iter_mut().find(|n| n.id() == pg)
+        }
+        let clips = self.obj_clipboards.clone();
+        // Resolve target model ids first (deep clones append models).
+        let mut plan: Vec<(ObjClipboard, i32)> = Vec::new();
+        for clip in &clips {
+            let new_mid = if clip.deep {
+                let size = clip.model.size();
+                let voxels: Vec<VoxelEdit> = clip
+                    .model
+                    .voxels()
+                    .map(|v| VoxelEdit {
+                        x: v.x,
+                        y: v.y,
+                        z: v.z,
+                        index: v.index,
+                    })
+                    .collect();
+                if vox_core::apply(
+                    &mut self.doc,
+                    &mut self.journal,
+                    &Command::AddModel { size },
+                )
+                .is_err()
                 {
-                    children.push(tid);
+                    self.status = "paste object: model add refused".into();
+                    return;
                 }
+                let nid = (self.doc.models.len() - 1) as i32;
+                let _ = vox_core::apply(
+                    &mut self.doc,
+                    &mut self.journal,
+                    &Command::ReplaceModel {
+                        model: nid as usize,
+                        size,
+                        voxels,
+                    },
+                );
+                nid
+            } else {
+                clip.src_model_id
+            };
+            plan.push((clip.clone(), new_mid));
+        }
+        let mut new_tids: Vec<i32> = Vec::new();
+        self.apply_scene_op("Paste objects", |g| {
+            for (clip, new_mid) in &plan {
+                let max_id = g.nodes.iter().map(|n| n.id()).max().unwrap_or(-1);
+                let (tid, sid) = (max_id + 1, max_id + 2);
+                let mut transform = clip.transform.clone();
+                if let vox_core::scene::Node::Transform {
+                    id: t, child_id, ..
+                } = &mut transform
+                {
+                    *t = tid;
+                    *child_id = sid;
+                }
+                let mut shape = clip.shape.clone();
+                if let vox_core::scene::Node::Shape { id: s, models, .. } = &mut shape {
+                    *s = sid;
+                    for m in models.iter_mut() {
+                        m.0 = *new_mid;
+                    }
+                }
+                g.nodes.push(shape);
+                g.nodes.push(transform);
+                if let Some(pg) = clip.parent_group {
+                    if let Some(vox_core::scene::Node::Group { children, .. }) =
+                        g.nodes.iter_mut().find(|n| n.id() == pg)
+                    {
+                        children.push(tid);
+                    }
+                }
+                new_tids.push(tid);
             }
-            new_tid = Some(tid);
             true
         });
-        if let Some(nt) = new_tid {
-            self.selected_node = Some(nt);
-            self.multi_sel.clear();
-            self.status = "object pasted".into();
+        if let Some(first) = new_tids.first().copied() {
+            self.selected_node = Some(first);
+            self.multi_sel = new_tids[1..].to_vec();
+            self.status = format!("{} object(s) pasted", new_tids.len());
         }
     }
 
-    /// Copy (deep) then delete (`ocut`).
+    /// Cut as reference (`ocut`, per o_edit.ui): copy references,
+    /// then delete every copied leaf object.
     pub(super) fn world_cut_object(&mut self) {
         self.world_copy_object(false);
-        self.world_delete_selected();
+        if self.obj_clipboards.is_empty() {
+            return;
+        }
+        let mut ids: Vec<i32> = Vec::new();
+        for clip in &self.obj_clipboards {
+            if let vox_core::scene::Node::Transform { id, child_id, .. } = &clip.transform {
+                ids.push(*id);
+                ids.push(*child_id);
+            }
+        }
+        self.apply_scene_op("Cut objects", |g| {
+            vox_core::world::delete_nodes(g, &ids);
+            true
+        });
+        self.selected_node = None;
+        self.multi_sel.clear();
     }
 
     /// Convert the selected object between reference and independent

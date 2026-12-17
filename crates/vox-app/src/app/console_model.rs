@@ -26,6 +26,184 @@ impl VoxIceApp {
                 }
                 self.status = format!("selection: {} voxel(s)", self.selection.len());
             }
+            "sel_col" => {
+                // `sel_col <index>`: select every voxel of the
+                // selection model carrying this palette index.
+                match (
+                    arg(1).and_then(|s| s.parse::<u8>().ok()),
+                    self.doc.models.get(midx),
+                ) {
+                    (Some(idx), Some(model)) => {
+                        self.selection = model
+                            .voxels()
+                            .filter(|v| v.index == idx)
+                            .map(|v| (v.x, v.y, v.z))
+                            .collect();
+                        self.status = format!("sel_col {idx}: {} voxel(s)", self.selection.len());
+                    }
+                    _ => self.status = "sel_col needs a palette index 0..255".into(),
+                }
+            }
+            "prim" => {
+                // `prim <elli|cyli|pyra|cone|noise> [radius]`: stamp a
+                // primitive centred in the selection model (same
+                // generators as the Modify panel; radius overrides
+                // the quarter-size default when given).
+                let Some(model) = self.doc.models.get(midx).cloned() else {
+                    return true;
+                };
+                let s = model.size();
+                let center = [s[0] as f32 / 2.0, s[1] as f32 / 2.0, s[2] as f32 / 2.0];
+                let radius: Option<f32> =
+                    arg(2)
+                        .and_then(|t| t.parse().ok())
+                        .or(if self.prim_radius > 0.0 {
+                            Some(self.prim_radius)
+                        } else {
+                            None
+                        });
+                let idx = self.selected;
+                let edits = match arg(1) {
+                    Some("elli") => {
+                        let r = radius.unwrap_or((s[0].min(s[1]).min(s[2]) as f32) / 4.0);
+                        vox_core::ops::ellipsoid_edits(center, [r, r, r], idx, s)
+                    }
+                    Some("cyli") => {
+                        let r = radius.unwrap_or((s[0].min(s[1]) as f32) / 4.0);
+                        vox_core::ops::cylinder_edits(center, 2, r, idx, s)
+                    }
+                    Some("pyra") => {
+                        let r = radius.unwrap_or((s[0].min(s[1]) as f32) / 3.0);
+                        vox_core::ops::pyramid_edits(
+                            [center[0], center[1]],
+                            0.5,
+                            r,
+                            s[2] as f32 * 0.8,
+                            idx,
+                            s,
+                        )
+                    }
+                    Some("cone") => {
+                        let r = radius.unwrap_or((s[0].min(s[1]) as f32) / 3.0);
+                        vox_core::ops::cone_edits(
+                            [center[0], center[1]],
+                            0.5,
+                            r,
+                            s[2] as f32 * 0.8,
+                            idx,
+                            s,
+                        )
+                    }
+                    Some("noise") => vox_core::ops::noise_edits(
+                        &model,
+                        7,
+                        radius.unwrap_or((self.brush_size * 2) as f32),
+                        0.6,
+                        idx,
+                    ),
+                    _ => {
+                        self.status = "prim: elli|cyli|pyra|cone|noise [radius]".into();
+                        return true;
+                    }
+                };
+                self.apply_edit(midx, edits);
+            }
+            "pal_sel" => match arg(1).and_then(|s| s.parse::<u8>().ok()) {
+                Some(idx) => {
+                    self.selected = idx;
+                    self.status = format!("pal_sel {idx}");
+                }
+                None => self.status = "pal_sel needs an index 0..255".into(),
+            },
+            "pal_set" => {
+                // `pal_set <idx> <RRGGBB>` or `pal_set <idx> <r> <g> <b>`.
+                let idx = arg(1).and_then(|s| s.parse::<u8>().ok());
+                let rgb: Option<[u8; 3]> = (|| {
+                    if let Some(hex) = arg(2) {
+                        if let Ok(v) = u32::from_str_radix(hex.trim_start_matches('#'), 16) {
+                            if hex.trim_start_matches('#').len() == 6 {
+                                return Some([
+                                    ((v >> 16) & 0xFF) as u8,
+                                    ((v >> 8) & 0xFF) as u8,
+                                    (v & 0xFF) as u8,
+                                ]);
+                            }
+                        }
+                    }
+                    Some([
+                        arg(2)?.parse().ok()?,
+                        arg(3)?.parse().ok()?,
+                        arg(4)?.parse().ok()?,
+                    ])
+                })();
+                match (idx, rgb) {
+                    (Some(i), Some(c)) if i > 0 => {
+                        let mut entries: Vec<[u8; 4]> = self
+                            .doc
+                            .palette
+                            .entries()
+                            .iter()
+                            .map(|e| [e.r, e.g, e.b, e.a])
+                            .collect();
+                        entries[i as usize] = [c[0], c[1], c[2], 255];
+                        self.apply_palette_entries(entries, "pal_set");
+                    }
+                    _ => self.status = "pal_set needs idx + RRGGBB (or r g b)".into(),
+                }
+            }
+            "pal_add" | "pal_mul" => {
+                // `pal_add <idx|all> <dr> <dg> <db>` (clamped add) /
+                // `pal_mul <idx|all> <factor>` (RGB scale), applied
+                // through the journaled palette command.
+                let targets: Vec<u8> = match arg(1) {
+                    Some("all") => (1..=255u16).map(|i| i as u8).collect(),
+                    Some(t) => t.parse::<u8>().map(|i| vec![i]).unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                if targets.is_empty() {
+                    self.status = "pal_add|pal_mul needs idx|all".into();
+                    return true;
+                }
+                let mut entries: Vec<[u8; 4]> = self
+                    .doc
+                    .palette
+                    .entries()
+                    .iter()
+                    .map(|e| [e.r, e.g, e.b, e.a])
+                    .collect();
+                if cmd == "pal_add" {
+                    let d = (|| {
+                        Some([
+                            arg(2)?.parse::<i32>().ok()?,
+                            arg(3)?.parse::<i32>().ok()?,
+                            arg(4)?.parse::<i32>().ok()?,
+                        ])
+                    })();
+                    match d {
+                        Some(d) => {
+                            for &i in &targets {
+                                for (v, dd) in entries[i as usize][..3].iter_mut().zip(d) {
+                                    *v = (*v as i32 + dd).clamp(0, 255) as u8;
+                                }
+                            }
+                            self.apply_palette_entries(entries, "pal_add");
+                        }
+                        None => self.status = "pal_add needs dr dg db".into(),
+                    }
+                } else {
+                    match arg(2).and_then(|t| t.parse::<f32>().ok()) {
+                        Some(f) => {
+                            for &i in &targets {
+                                for v in entries[i as usize][..3].iter_mut() {
+                                    *v = (*v as f32 * f).round().clamp(0.0, 255.0) as u8;
+                                }
+                            }
+                            self.apply_palette_entries(entries, "pal_mul");
+                        }
+                        None => self.status = "pal_mul needs a factor".into(),
+                    }
+                }
+            }
             "copy" => self.copy_selection(),
             "cut" => self.cut_selection(),
             "paste" => self.paste_clipboard(),
@@ -269,30 +447,70 @@ impl VoxIceApp {
                     _ => self.status = "rot needs axis + multiple-of-90 degrees".into(),
                 }
             }
-            "scale" => match arg(2).and_then(|s| s.parse::<f32>().ok()) {
-                Some(f) if (f - 2.0).abs() < 0.01 => {
-                    self.apply_transform_on(midx, "scale x2", vox_core::transform::scale2x)
+            "scale" => {
+                // `scale <axes> <factor>` (e.g. `scale x 2`,
+                // `scale xyz 0.5`); legacy `scale <factor>` = all axes.
+                let legacy = arg(1).map(|t| t.parse::<f32>().is_ok()).unwrap_or(false);
+                let (mask, factor) = if legacy {
+                    (
+                        [true, true, true],
+                        arg(1).and_then(|t| t.parse::<f32>().ok()),
+                    )
+                } else {
+                    let a1 = arg(1).unwrap_or("");
+                    (
+                        [
+                            a1.contains('x') || a1.contains('X'),
+                            a1.contains('y') || a1.contains('Y'),
+                            a1.contains('z') || a1.contains('Z'),
+                        ],
+                        arg(2).and_then(|t| t.parse::<f32>().ok()),
+                    )
+                };
+                match factor {
+                    Some(f) if mask == [true, true, true] && (f - 2.0).abs() < 0.01 => {
+                        self.apply_transform_on(midx, "scale x2", vox_core::transform::scale2x)
+                    }
+                    Some(f) if mask == [true, true, true] && (f - 0.5).abs() < 0.01 => {
+                        self.apply_transform_on(midx, "scale half", vox_core::transform::scale_half)
+                    }
+                    Some(f) if mask.iter().any(|m| *m) => {
+                        self.apply_transform_on(midx, "scale axis", |m| {
+                            vox_core::transform::scale_axis(m, mask, f)
+                        })
+                    }
+                    _ => self.status = "scale needs axes + factor (e.g. scale x 2)".into(),
                 }
-                Some(f) if (f - 0.5).abs() < 0.01 => {
-                    self.apply_transform_on(midx, "scale half", vox_core::transform::scale_half)
-                }
-                _ => self.status = "scale supports factors 2 and 0.5".into(),
-            },
+            }
             "x2" => self.apply_transform_on(midx, "x2", vox_core::transform::scale2x),
             "xh" => self.apply_transform_on(midx, "xh", vox_core::transform::scale_half),
             "repeat" => {
-                let a = arg(1).and_then(Self::axis_of);
+                // `repeat <axes> <n>` (e.g. `repeat xy 2` tiles both axes).
+                let a1 = arg(1).unwrap_or("");
+                let mask = [
+                    a1.contains('x') || a1.contains('X'),
+                    a1.contains('y') || a1.contains('Y'),
+                    a1.contains('z') || a1.contains('Z'),
+                ];
                 let n: Option<u32> = arg(2).and_then(|s| s.parse().ok());
-                match (a, n) {
-                    (Some(a), Some(n)) => self.apply_transform_on(midx, "repeat", |m| {
-                        vox_core::transform::repeat_axis(m, a, n)
-                    }),
-                    _ => self.status = "repeat needs axis count".into(),
+                match n {
+                    Some(n) if mask.iter().any(|m| *m) => {
+                        self.apply_transform_on(midx, "repeat", |m| {
+                            vox_core::transform::repeat_axes(m, mask, n)
+                        })
+                    }
+                    _ => self.status = "repeat needs axes + count (e.g. repeat xy 2)".into(),
                 }
             }
             "dil" => self.apply_transform_on(midx, "dilate", vox_core::transform::dilate),
             "ero" => self.apply_transform_on(midx, "erode", vox_core::transform::erode),
             "flood" => self.apply_transform_on(midx, "flood hull", vox_core::transform::hull),
+            "floodfill" => {
+                if let Some(m) = self.doc.models.get(midx) {
+                    let edits = vox_core::ops::flood_fill_interior(m, self.selected);
+                    self.apply_edit(midx, edits);
+                }
+            }
             "shear" => {
                 let a = arg(1).and_then(Self::axis_of);
                 let f1: Option<f32> = arg(2).and_then(|s| s.parse().ok());

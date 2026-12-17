@@ -86,7 +86,9 @@ pub fn frame_camera(
     let s = model.size();
     let center = [s[0] as f32 / 2.0, s[1] as f32 / 2.0, s[2] as f32 / 2.0];
     let radius = 0.5 * ((s[0] * s[0] + s[1] * s[1] + s[2] * s[2]) as f32).sqrt();
-    let half_fov = (fov_degrees.to_radians() / 2.0).tan().max(0.05);
+    let half_fov = (fov_degrees.clamp(1.0, 359.0).to_radians() / 2.0)
+        .tan()
+        .max(0.05);
     let dist = radius / half_fov * 1.05;
     let az = azimuth_deg.to_radians();
     let el = elevation_deg.to_radians();

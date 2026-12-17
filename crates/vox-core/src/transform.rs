@@ -126,6 +126,84 @@ pub fn scale_half(m: &Model) -> Result<Model, TransformError> {
     Ok(out)
 }
 
+/// Rotate by an arbitrary angle around `axis` through the model
+/// centre (reference `rot` console tool): nearest-voxel resample
+/// within the unchanged canvas (corners may clip). Multiples of
+/// 90 degrees should use `rot90` for exact results.
+pub fn rotate_arbitrary(m: &Model, axis: usize, degrees: f32) -> Result<Model, TransformError> {
+    let size = m.size();
+    let center = [
+        (size[0] as f32 - 1.0) / 2.0,
+        (size[1] as f32 - 1.0) / 2.0,
+        (size[2] as f32 - 1.0) / 2.0,
+    ];
+    let (u, v) = match axis {
+        0 => (1usize, 2usize),
+        1 => (2usize, 0usize),
+        _ => (0usize, 1usize),
+    };
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let mut out = Model::new(size)?;
+    for vox in m.voxels() {
+        let p = [vox.x as f32, vox.y as f32, vox.z as f32];
+        let rel = [p[0] - center[0], p[1] - center[1], p[2] - center[2]];
+        let mut np = p;
+        np[u] = center[u] + rel[u] * cos - rel[v] * sin;
+        np[v] = center[v] + rel[u] * sin + rel[v] * cos;
+        let t = [
+            np[0].round() as i32,
+            np[1].round() as i32,
+            np[2].round() as i32,
+        ];
+        if t.iter()
+            .zip(size)
+            .all(|(&c, max)| c >= 0 && (c as u32) < max)
+        {
+            let _ = out.set(t[0] as u32, t[1] as u32, t[2] as u32, vox.index);
+        }
+    }
+    Ok(out)
+}
+
+/// Scale masked axes by `factor` (reference `scale` tool with an
+/// axis subset, e.g. `scale x 2`): inverse nearest mapping,
+/// masked dimensions resize (rounded, min 1), others unchanged.
+pub fn scale_axis(m: &Model, mask: [bool; 3], factor: f32) -> Result<Model, TransformError> {
+    if !factor.is_finite() || factor <= 0.0 {
+        return Err(TransformError::TooLarge(m.size()));
+    }
+    let size = m.size();
+    let mut ns = size;
+    for a in 0..3 {
+        if mask[a] {
+            ns[a] = ((size[a] as f32 * factor).round() as u32).max(1);
+        }
+    }
+    if ns.iter().any(|&d| d > 256) {
+        return Err(TransformError::TooLarge(ns));
+    }
+    let mut out = Model::new(ns)?;
+    for z in 0..ns[2] {
+        for y in 0..ns[1] {
+            for x in 0..ns[0] {
+                let src = |n: u32, a: usize| -> u32 {
+                    if mask[a] {
+                        (((n as f32 + 0.5) / factor).floor() as u32).min(size[a] - 1)
+                    } else {
+                        n
+                    }
+                };
+                let (sx, sy, sz) = (src(x, 0), src(y, 1), src(z, 2));
+                let idx = m.get(sx, sy, sz)?;
+                if idx != 0 {
+                    out.set(x, y, z, idx)?;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Wrap-around shift along one axis (`loop` tool).
 pub fn loop_shift(m: &Model, axis: usize, offset: i32) -> Result<Model, TransformError> {
     let s = m.size();
@@ -160,6 +238,18 @@ pub fn repeat_axis(m: &Model, axis: usize, n: u32) -> Result<Model, TransformErr
         }
     }
     Ok(out)
+}
+
+/// Tile `n` times along every masked axis sequentially (`repeat`
+/// tool with an axis subset, e.g. `repeat xy 2`).
+pub fn repeat_axes(m: &Model, mask: [bool; 3], n: u32) -> Result<Model, TransformError> {
+    let mut cur = m.clone();
+    for (axis, &masked) in mask.iter().enumerate() {
+        if masked {
+            cur = repeat_axis(&cur, axis, n)?;
+        }
+    }
+    Ok(cur)
 }
 
 /// Shear: offset coordinate `into` by `factor * coord[from]`, rounded
@@ -386,5 +476,37 @@ mod tests {
         assert_eq!(s.size(), [3, 2, 4]);
         assert_eq!(s.get(0, 0, 0).unwrap(), 5);
         assert_eq!(s.get(2, 1, 3).unwrap(), 9);
+    }
+
+    #[test]
+    fn rotate_arbitrary_45_is_deterministic_and_keeps_center() {
+        let mut m = Model::new([5, 5, 1]).unwrap();
+        m.set(2, 2, 0, 7).unwrap();
+        m.set(4, 2, 0, 8).unwrap();
+        let a = rotate_arbitrary(&m, 2, 45.0).unwrap();
+        let b = rotate_arbitrary(&m, 2, 45.0).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.get(2, 2, 0).unwrap(), 7, "center survives rotation");
+        assert!(a.voxel_count() >= 1);
+    }
+
+    #[test]
+    fn scale_axis_masked_only() {
+        let mut m = Model::new([2, 3, 4]).unwrap();
+        m.set(0, 0, 0, 5).unwrap();
+        let out = scale_axis(&m, [true, false, false], 2.0).unwrap();
+        assert_eq!(out.size(), [4, 3, 4]);
+        assert_eq!(out.voxel_count(), 2, "single voxel doubles along x");
+        let half = scale_axis(&m, [true, true, true], 0.5).unwrap();
+        assert_eq!(half.size(), [1, 2, 2]);
+    }
+
+    #[test]
+    fn repeat_axes_tiles_masked_axes() {
+        let mut m = Model::new([2, 2, 1]).unwrap();
+        m.set(0, 0, 0, 5).unwrap();
+        let out = repeat_axes(&m, [true, true, false], 2).unwrap();
+        assert_eq!(out.size(), [4, 4, 1]);
+        assert_eq!(out.voxel_count(), 4);
     }
 }

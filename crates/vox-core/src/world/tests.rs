@@ -239,3 +239,69 @@ fn hidden_shape_ids_cover_ancestors_and_layers() {
     let hidden = hidden_shape_ids(&g);
     assert!(hidden.contains(&3) && hidden.contains(&shape4));
 }
+
+#[test]
+fn flip_rotate_axes_and_reset() {
+    let mut g = pack_animation(1, [3, 4, 5]);
+    // Rotate X +90 (axis 0) and Y -90 (axis 1) apply without error
+    // and keep a valid rotation (det +1, orthonormal columns).
+    assert!(rotate_transform(&mut g, 2, 0, 1));
+    assert!(rotate_transform(&mut g, 2, 1, -1));
+    let det_ok = |g: &SceneGraph| match g.node(2) {
+        Some(Node::Transform { frames, .. }) => {
+            let r = &frames[0].rotation;
+            // columns are a signed permutation: each row/col has one |1|
+            r.iter()
+                .all(|row| row.iter().map(|v| v.abs()).sum::<i32>() == 1)
+                && (0..3).all(|c| (0..3).map(|r2| r[r2][c].abs()).sum::<i32>() == 1)
+        }
+        _ => false,
+    };
+    assert!(det_ok(&g));
+    // Flip on each axis keeps translation, stays a signed permutation.
+    for axis in 0..3 {
+        assert!(flip_transform(&mut g, 2, axis));
+        assert!(det_ok(&g));
+    }
+    if let Some(Node::Transform { frames, .. }) = g.node(2) {
+        assert_eq!(frames[0].translation, [3, 4, 5]);
+    }
+    // Reset rotation to identity keeps translation.
+    assert!(set_transform_frame0(
+        &mut g,
+        2,
+        [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+        [3, 4, 5]
+    ));
+    if let Some(Node::Transform { frames, .. }) = g.node(2) {
+        assert_eq!(frames[0].rotation, [[1, 0, 0], [0, 1, 0], [0, 0, 1]]);
+    }
+}
+
+#[test]
+fn rename_node_roundtrip() {
+    let mut g = pack_animation(1, [0, 0, 0]);
+    assert!(rename_node(&mut g, 2, "hero"));
+    assert_eq!(g.node(2).and_then(|n| n.name()), Some("hero"));
+    assert!(!rename_node(&mut g, 99, "ghost"));
+}
+
+#[test]
+fn animation_add_remove_reverse() {
+    let mut g = pack_animation(2, [0, 0, 0]);
+    assert!(add_animation_frame(&mut g, 7));
+    assert_eq!(animation_models(&g), vec![(0, 0), (1, 1), (2, 7)]);
+    assert!(remove_animation_frame(&mut g, 1, 1));
+    // Model ids above the removed one shift down (the app removes
+    // the model from the document first, renumbering the rest).
+    assert_eq!(
+        animation_models(&g),
+        vec![(0, 0), (1, 6)],
+        "renumbered after removal"
+    );
+    assert!(reverse_animation(&mut g));
+    let rev = animation_models(&g);
+    assert_eq!(rev[0].0, 0);
+    assert_eq!(rev[1].0, 1);
+    assert_ne!(rev[0].1, 0, "entries actually reversed");
+}

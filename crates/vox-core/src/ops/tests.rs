@@ -156,3 +156,29 @@ fn fractal_is_deterministic_and_nonempty() {
         .iter()
         .all(|e| (e.x as u32) < 16 && (e.y as u32) < 16 && (e.z as u32) < 4));
 }
+
+#[test]
+fn flood_fill_interior_fills_enclosed_cavity_only() {
+    // Hollow 5x5x5 shell (surface voxels), empty 3x3x3 cavity inside.
+    let mut m = crate::Model::new([5, 5, 5]).unwrap();
+    for z in 0..5u32 {
+        for y in 0..5u32 {
+            for x in 0..5u32 {
+                if x == 0 || y == 0 || z == 0 || x == 4 || y == 4 || z == 4 {
+                    m.set(x, y, z, 4).unwrap();
+                }
+            }
+        }
+    }
+    let edits = flood_fill_interior(&m, 9);
+    assert_eq!(edits.len(), 27, "3x3x3 cavity");
+    assert!(edits.iter().all(|e| e.index == 9));
+    // Open box (missing top face center) leaks: cavity connects to border.
+    m.set(2, 2, 4, 0).unwrap();
+    let leaked = flood_fill_interior(&m, 9);
+    assert_eq!(
+        leaked.len(),
+        0,
+        "channel connects the whole cavity to the border"
+    );
+}

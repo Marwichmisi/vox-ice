@@ -20,6 +20,8 @@ pub struct PaintOpts {
     pub fade: bool,
     /// World-unit rulers along the viewport bottom/left edges.
     pub ruler: bool,
+    /// Orientation view cube (top-right corner glyph).
+    pub view_cube: bool,
     /// Fixed edge-stroke color (None = darken the face color).
     pub edge_color: Option<[u8; 3]>,
     /// Ground grid line color (RGBA).
@@ -46,6 +48,7 @@ impl Default for PaintOpts {
             ao: false,
             fade: false,
             ruler: true,
+            view_cube: true,
             edge_color: None,
             grid_color: [130, 118, 100, 110],
             frame_color: [196, 90, 46, 200],

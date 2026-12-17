@@ -67,6 +67,7 @@ impl VoxIceApp {
                     if self.pt_playing && self.pt_passes >= 256 {
                         self.pt_accum = None;
                         self.pt_passes = 0;
+                        self.pt_auto_done = false;
                     }
                 }
             }
@@ -128,134 +129,7 @@ impl VoxIceApp {
             }
             _ => {}
         });
-        if self.render_pt {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr_key(&self.dict, "Sun:"));
-                ui.add(egui::Slider::new(&mut self.sun_pitch_deg, -85.0..=85.0).text("Pitch"));
-                ui.add(egui::Slider::new(&mut self.sun_yaw_deg, -180.0..=180.0).text("Yaw"));
-                ui.add(egui::Slider::new(&mut self.sun_radius_deg, 0.1..=10.0).text("Area deg"));
-                ui.label(tr_key(&self.dict, "Sky:"));
-                ui.selectable_value(
-                    &mut self.sky_mode,
-                    vox_render::SkyMode::Gradient,
-                    tr_key(&self.dict, "Gradient"),
-                );
-                ui.selectable_value(
-                    &mut self.sky_mode,
-                    vox_render::SkyMode::Uniform,
-                    tr_key(&self.dict, "Uniform"),
-                );
-                ui.selectable_value(
-                    &mut self.sky_mode,
-                    vox_render::SkyMode::Atmosphere,
-                    tr_key(&self.dict, "Atmosphere"),
-                );
-            });
-            ui.horizontal(|ui| {
-                ui.label("IBL:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.ibl_path)
-                        .desired_width(160.0)
-                        .hint_text("environment .hdr"),
-                );
-                if ui.button("Load IBL").clicked() {
-                    let path = std::path::PathBuf::from(&self.ibl_path);
-                    match std::fs::read(&path) {
-                        Ok(bytes) => match vox_formats::hdr::parse_hdr(&bytes) {
-                            Ok(img) => {
-                                self.ibl_map = Some(vox_render::IblMap {
-                                    width: img.width,
-                                    height: img.height,
-                                    pixels: img.pixels,
-                                });
-                                self.pt_accum = None;
-                                self.pt_passes = 0;
-                                self.render_tex = None;
-                                self.status = format!("IBL loaded ({}x{})", img.width, img.height);
-                            }
-                            Err(e) => self.status = format!("IBL parse failed: {e}"),
-                        },
-                        Err(e) => self.status = format!("IBL read failed: {e}"),
-                    }
-                }
-                if self.ibl_map.is_some() {
-                    ui.label("active");
-                    if ui.button("Unload").clicked() {
-                        self.ibl_map = None;
-                        self.pt_accum = None;
-                        self.pt_passes = 0;
-                        self.render_tex = None;
-                    }
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.pt_grid, tr_key(&self.dict, "Grid"));
-                ui.checkbox(&mut self.pt_ground, tr_key(&self.dict, "Ground"));
-                ui.checkbox(&mut self.pt_sun, tr_key(&self.dict, "Shadow"));
-                ui.checkbox(
-                    &mut self.pt_transparent,
-                    tr_key(&self.dict, "Transparent bg"),
-                );
-                ui.checkbox(&mut self.pt_edge, tr_key(&self.dict, "Edges"));
-                ui.checkbox(
-                    &mut self.pt_translucent,
-                    tr_key(&self.dict, "Translucent shadow"),
-                );
-                ui.checkbox(&mut self.pt_sparse, tr_key(&self.dict, "Sparse volume"));
-                ui.checkbox(&mut self.oidn_auto, tr_key(&self.dict, "OIDN auto"));
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr_key(&self.dict, "Bounces (-1 = inf):"));
-                ui.add(
-                    egui::DragValue::new(&mut self.pt_bounces)
-                        .range(0..=64)
-                        .prefix("all"),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut self.pt_diffuse_bounces)
-                        .range(-1..=64)
-                        .prefix("diff"),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut self.pt_specular_bounces)
-                        .range(-1..=64)
-                        .prefix("spec"),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut self.pt_scatter_bounces)
-                        .range(-1..=64)
-                        .prefix("scat"),
-                );
-                ui.label(tr_key(&self.dict, "Projection:"));
-                ui.selectable_value(
-                    &mut self.pt_projection,
-                    vox_render::ProjMode::Perspective,
-                    tr_key(&self.dict, "Persp"),
-                );
-                ui.selectable_value(
-                    &mut self.pt_projection,
-                    vox_render::ProjMode::Stereographic,
-                    tr_key(&self.dict, "Stereo"),
-                );
-                ui.selectable_value(
-                    &mut self.pt_projection,
-                    vox_render::ProjMode::Panorama,
-                    tr_key(&self.dict, "Pano"),
-                );
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.add(egui::Slider::new(&mut self.pt_expo, 0.05..=4.0).text("Expo"));
-                ui.add(egui::Slider::new(&mut self.pt_vignette, 0.0..=1.0).text("Vignette"));
-                ui.add(egui::Slider::new(&mut self.pt_gamma, 0.1..=4.0).text("Gamma"));
-                ui.checkbox(&mut self.pt_aces, tr_key(&self.dict, "ACES"));
-                if self.render_shape != RenderShape::Cube {
-                    ui.label(tr_key(
-                        &self.dict,
-                        "(PT ignores render shapes — raycast only)",
-                    ));
-                }
-            });
-        }
+        self.pt_controls_panel(ui);
         // Progressive PT accumulation (R-01): each frame adds
         // a seeded pass; reset on scene/shape/size change.
         let shape_disc = match self.render_shape {
@@ -271,13 +145,41 @@ impl VoxIceApp {
             vox_render::SkyMode::Uniform => 1,
             vox_render::SkyMode::Atmosphere => 2,
         };
-        let light_hash = (self.sun_pitch_deg.to_bits() as u64)
+        let proj_disc = match self.pt_projection {
+            vox_render::ProjMode::Perspective => 0u64,
+            vox_render::ProjMode::Stereographic => 1,
+            vox_render::ProjMode::Panorama => 2,
+        };
+        let mut light_hash = (self.sun_pitch_deg.to_bits() as u64)
             ^ ((self.sun_yaw_deg.to_bits() as u64) << 21)
             ^ ((self.sun_radius_deg.to_bits() as u64) << 42)
             ^ (sky_disc << 17)
             ^ ((self.render_spp as u64) << 7)
             ^ ((self.pt_bounces as u64) << 29)
-            ^ ((self.pt_expo.to_bits() as u64) << 3);
+            ^ ((self.pt_expo.to_bits() as u64) << 3)
+            ^ ((self.pt_diffuse_bounces as u64) << 11)
+            ^ ((self.pt_specular_bounces as u64) << 23)
+            ^ ((self.pt_scatter_bounces as u64) << 35)
+            ^ ((self.pt_vignette.to_bits() as u64) << 5)
+            ^ ((self.pt_gamma.to_bits() as u64) << 13)
+            ^ (proj_disc << 47)
+            ^ ((self.sun_color_v[0].to_bits() as u64) << 1)
+            ^ ((self.sky_top_v[1].to_bits() as u64) << 9)
+            ^ ((self.sky_bottom_v[2].to_bits() as u64) << 25);
+        for (on, bit) in [
+            (self.pt_aces, 3u32),
+            (self.pt_ground, 4),
+            (self.pt_grid, 5),
+            (self.pt_sun, 6),
+            (self.pt_translucent, 7),
+            (self.pt_sparse, 8),
+            (self.pt_edge, 9),
+            (self.pt_transparent, 10),
+        ] {
+            if on {
+                light_hash ^= 1u64 << (40 + bit);
+            }
+        }
         let cur_key = (self.doc.revision, shape_disc, self.render_size, light_hash);
         if self.pt_key != Some(cur_key) {
             self.pt_key = Some(cur_key);
@@ -285,6 +187,9 @@ impl VoxIceApp {
             self.pt_passes = 0;
             self.pt_auto_done = false;
             self.render_tex = None;
+            self.denoise_before = None;
+            self.denoise_after = None;
+            self.denoise_before_tex = None;
         }
         if self.render_pt && self.pt_playing && self.pt_passes < 256 {
             if let Some(model) = self.doc.models.first().cloned() {
@@ -322,8 +227,13 @@ impl VoxIceApp {
                         .zip(&hdr)
                         .map(|(c, h)| [c[0], c[1], c[2], h[3]])
                         .collect();
+                    let mut auto_ok = false;
                     if self.oidn_auto && !self.pt_auto_done && self.pt_passes >= 256 {
                         self.pt_auto_done = true;
+                        // Capture the raw frame for the before/after
+                        // pair before the plugin mutates `display`.
+                        let before_frame = vox_render::apply_film(&display, size, size, &opts);
+                        self.denoise_before = Some(before_frame);
                         let resolved = vox_render::denoise_plugin::resolve_plugin(
                             &vox_render::denoise_plugin::plugin_dir(),
                             "intel_oidn",
@@ -342,6 +252,7 @@ impl VoxIceApp {
                                     &path,
                                 ) =>
                             {
+                                auto_ok = true;
                                 self.status = format!("oidn auto: denoised via {}", path.display());
                             }
                             _ => {
@@ -353,6 +264,25 @@ impl VoxIceApp {
                     let mut frame = vox_render::apply_film(&display, size, size, &opts);
                     if self.pt_edge {
                         crate::app::render_frame::edge_darken(&mut frame);
+                    }
+                    // Keep the pair consistent: only a successful
+                    // auto-denoise yields a pair; otherwise drop the
+                    // captured candidate so the view stays honest.
+                    if self.denoise_before.is_some() && self.pt_auto_done && auto_ok {
+                        if let Some(before) = self.denoise_before.clone() {
+                            let bimg = egui::ColorImage::from_rgba_unmultiplied(
+                                [before.width as usize, before.height as usize],
+                                &before.rgba,
+                            );
+                            self.denoise_before_tex = Some(ui.ctx().load_texture(
+                                "denoise-before",
+                                bimg,
+                                egui::TextureOptions::default(),
+                            ));
+                        }
+                        self.denoise_after = Some(frame.clone());
+                    } else if self.pt_auto_done && !auto_ok && self.denoise_before.is_some() {
+                        self.denoise_before = None;
                     }
                     let img = egui::ColorImage::from_rgba_unmultiplied(
                         [frame.width as usize, frame.height as usize],
@@ -390,7 +320,28 @@ impl VoxIceApp {
                 if self.pt_playing { " (playing)" } else { "" }
             ));
         }
-        if let Some(tex) = &self.render_tex {
+        if let (Some(before_tex), Some(_)) = (&self.denoise_before_tex, &self.denoise_after) {
+            // Before/after comparison (R-08): raw accumulation on
+            // the left, OIDN-filtered frame on the right.
+            let before_id = before_tex.id();
+            let after_id = self.render_tex.as_ref().map(|t| t.id());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(tr_key(&self.dict, "Before denoise"));
+                    ui.add(egui::Image::new((before_id, egui::vec2(256.0, 256.0))));
+                });
+                if let Some(aid) = after_id {
+                    ui.vertical(|ui| {
+                        ui.label(tr_key(&self.dict, "After denoise"));
+                        ui.add(egui::Image::new((aid, egui::vec2(256.0, 256.0))));
+                    });
+                }
+            });
+            ui.label(tr_key(
+                &self.dict,
+                "denoise save writes the After frame shown here",
+            ));
+        } else if let Some(tex) = &self.render_tex {
             ui.add(egui::Image::new((tex.id(), egui::vec2(512.0, 512.0))));
             ui.label(
                 "Raycast/PT previews: use vox-cli render-preview / render-pt for path tracing.",

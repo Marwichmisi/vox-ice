@@ -345,3 +345,142 @@ fn translucent_shadow_attenuates_glass() {
     );
     assert_eq!(clear_tr, [1.0; 3]);
 }
+
+#[test]
+fn film_vignette_expo_aces_and_clamp() {
+    // Uniform HDR 8x8.
+    let hdr: Vec<[f32; 4]> = vec![[0.5, 0.5, 0.5, 1.0]; 64];
+    let base = PtOpts::default();
+    let plain = apply_film(&hdr, 8, 8, &base);
+    let px = |f: &crate::Frame, x: usize, y: usize| f.rgba[(y * 8 + x) * 4];
+    assert_eq!(px(&plain, 0, 0), px(&plain, 4, 4), "no vignette: uniform");
+    let vig = PtOpts {
+        vignette: 0.9,
+        ..base.clone()
+    };
+    let fv = apply_film(&hdr, 8, 8, &vig);
+    assert!(px(&fv, 0, 0) < px(&fv, 4, 4), "vignette darkens corners");
+    let expo = PtOpts {
+        expo: 2.0,
+        ..base.clone()
+    };
+    let fe = apply_film(&hdr, 8, 8, &expo);
+    assert!(px(&fe, 4, 4) > px(&plain, 4, 4), "exposure brightens");
+    // ACES vs plain gamma differ on HDR > 1; clamp caps luminance.
+    let hot: Vec<[f32; 4]> = vec![[4.0, 4.0, 4.0, 1.0]; 64];
+    let gamma_f = apply_film(&hot, 8, 8, &base);
+    let aces = PtOpts {
+        aces: true,
+        ..base.clone()
+    };
+    let fa = apply_film(&hot, 8, 8, &aces);
+    assert_ne!(gamma_f.rgba, fa.rgba, "ACES tonemap must differ from gamma");
+    assert!(px(&fa, 4, 4) < 255, "ACES rolls off highlights below clamp");
+    let clamped = PtOpts {
+        clamp: 0.25,
+        expo: 4.0,
+        ..base.clone()
+    };
+    let fc = apply_film(&hot, 8, 8, &clamped);
+    assert!(
+        px(&fc, 4, 4)
+            <= px(
+                &apply_film(
+                    &hot,
+                    8,
+                    8,
+                    &PtOpts {
+                        expo: 4.0,
+                        ..base.clone()
+                    }
+                ),
+                4,
+                4
+            )
+    );
+}
+
+#[test]
+fn projections_differ_and_transparent_bg_clears_alpha() {
+    let mut doc = Document::default();
+    let mut m = Model::new([6, 6, 6]).unwrap();
+    for z in 0..6u32 {
+        for y in 0..6u32 {
+            for x in 0..6u32 {
+                if x == 0 || z == 0 {
+                    m.set(x, y, z, 3).unwrap();
+                }
+            }
+        }
+    }
+    doc.models.push(m);
+    doc.palette.set(3, Rgba::new(180, 120, 70, 255));
+    let model = &doc.models[0];
+    let cam = frame_camera(model, 45.0, 35.0, 50.0);
+    let render = |projection: ProjMode| {
+        let opts = PtOpts {
+            spp: 2,
+            projection,
+            ..Default::default()
+        };
+        render_path(model, &doc.palette, &doc.materials, &cam, 32, 24, &opts)
+    };
+    let persp = render(ProjMode::Perspective);
+    let stereo = render(ProjMode::Stereographic);
+    let pano = render(ProjMode::Panorama);
+    assert_ne!(persp.rgba, stereo.rgba, "stereographic must differ");
+    assert_ne!(persp.rgba, pano.rgba, "panorama must differ");
+    // Transparent background: empty model misses everywhere -> alpha 0.
+    let empty = Model::new([2, 2, 2]).unwrap();
+    let opts = PtOpts {
+        spp: 1,
+        transparent_bg: true,
+        ground: false,
+        ..Default::default()
+    };
+    let hdr = render_path_hdr(&empty, &doc.palette, &doc.materials, &cam, 16, 12, &opts);
+    assert!(
+        hdr.iter().all(|p| p[3] == 0.0),
+        "transparent misses keep alpha 0"
+    );
+    let opts = PtOpts {
+        spp: 1,
+        transparent_bg: false,
+        ground: false,
+        ..Default::default()
+    };
+    let hdr = render_path_hdr(&empty, &doc.palette, &doc.materials, &cam, 16, 12, &opts);
+    assert!(hdr.iter().all(|p| p[3] == 1.0), "opaque sky keeps alpha 1");
+}
+
+#[test]
+fn horizon_band_and_ground_grid_change_pixels() {
+    let mut doc = Document::default();
+    let mut m = Model::new([4, 4, 4]).unwrap();
+    m.set(1, 1, 1, 3).unwrap();
+    doc.models.push(m);
+    doc.palette.set(3, Rgba::new(180, 120, 70, 255));
+    let model = &doc.models[0];
+    let cam = frame_camera(model, 45.0, 8.0, 50.0);
+    let base = PtOpts {
+        spp: 2,
+        ..Default::default()
+    };
+    let a = render_path(model, &doc.palette, &doc.materials, &cam, 32, 24, &base);
+    let hz = PtOpts {
+        horizon: 0.5,
+        horizon_color: [1.0, 0.0, 0.0],
+        ..base.clone()
+    };
+    let b = render_path(model, &doc.palette, &doc.materials, &cam, 32, 24, &hz);
+    assert_ne!(a.rgba, b.rgba, "horizon band must change the image");
+    let nogrid = PtOpts {
+        ground_grid: false,
+        ..base.clone()
+    };
+    let c = render_path(model, &doc.palette, &doc.materials, &cam, 32, 24, &nogrid);
+    assert_ne!(
+        a.rgba, c.rgba,
+        "ground grid toggle must change ground pixels"
+    );
+}

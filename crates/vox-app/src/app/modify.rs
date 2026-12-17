@@ -46,6 +46,13 @@ impl VoxIceApp {
             if ui.button(tr_key(&self.dict, "Hull")).clicked() {
                 self.apply_transform("Hull", vox_core::transform::hull);
             }
+            if ui.button(tr_key(&self.dict, "Flood Fill")).clicked() {
+                let midx2 = self.selection_model;
+                if let Some(m) = self.doc.models.get(midx2) {
+                    let edits = vox_core::ops::flood_fill_interior(m, self.selected);
+                    self.apply_edit(midx2, edits);
+                }
+            }
         });
         // Model resize (M-10): per-axis +/- via the console `size`
         // command (journaled ReplaceModel), plus shrink-to-content.
@@ -109,24 +116,19 @@ impl VoxIceApp {
                     let s = m.size();
                     let center = [s[0] as f32 / 2.0, s[1] as f32 / 2.0, s[2] as f32 / 2.0];
                     let idx = app.selected;
+                    // Radius override (0 = quarter-size default).
+                    let pr = if app.prim_radius > 0.0 {
+                        app.prim_radius
+                    } else {
+                        (s[0].min(s[1]).min(s[2]) as f32) / 4.0
+                    };
                     let edits = match kind {
-                        "elli" => vox_core::ops::ellipsoid_edits(
-                            center,
-                            [s[0] as f32 / 4.0, s[1] as f32 / 4.0, s[2] as f32 / 4.0],
-                            idx,
-                            s,
-                        ),
-                        "cyli" => vox_core::ops::cylinder_edits(
-                            center,
-                            2,
-                            (s[0].min(s[1]) as f32) / 4.0,
-                            idx,
-                            s,
-                        ),
+                        "elli" => vox_core::ops::ellipsoid_edits(center, [pr, pr, pr], idx, s),
+                        "cyli" => vox_core::ops::cylinder_edits(center, 2, pr, idx, s),
                         "pyra" => vox_core::ops::pyramid_edits(
                             [center[0], center[1]],
                             0.5,
-                            (s[0].min(s[1]) as f32) / 3.0,
+                            pr * 4.0 / 3.0,
                             s[2] as f32 * 0.8,
                             idx,
                             s,
@@ -134,7 +136,7 @@ impl VoxIceApp {
                         "cone" => vox_core::ops::cone_edits(
                             [center[0], center[1]],
                             0.5,
-                            (s[0].min(s[1]) as f32) / 3.0,
+                            pr * 4.0 / 3.0,
                             s[2] as f32 * 0.8,
                             idx,
                             s,
@@ -146,6 +148,9 @@ impl VoxIceApp {
                     app.apply_edit(midx, edits);
                 }
             };
+            ui.add(
+                egui::Slider::new(&mut self.prim_radius, 0.0..=32.0).text("Prim radius (0=auto)"),
+            );
             prim(ui, self, "Ellipsoid", "elli");
             prim(ui, self, "Cylinder", "cyli");
             prim(ui, self, "Pyramid", "pyra");
@@ -205,6 +210,8 @@ impl VoxIceApp {
                     ("Y+", "move_y+"),
                     ("Z-", "move_z-"),
                     ("Z+", "move_z+"),
+                    ("RotX", "rot_x"),
+                    ("RotY", "rot_y"),
                     ("RotZ", "rot_z"),
                     ("Scale2x", "scale2x"),
                     ("Wrap", "wrap"),

@@ -281,7 +281,37 @@ pub(crate) fn subdivide(verts: &[PolyVertex]) -> Vec<PolyTri> {
             }
         }
         6 => fan_around(&mut out, verts, [0.5f32; 3]),
-        // n=3 and n=4 (non-alternating): polygon centroid fan.
+        3 => {
+            // REA n=3 emitter (0x1400a0010, decompiled in Evidence
+            // ev_a64c3aed…): centroid fan iff |(v1-v0).(v2-v0)| >=
+            // 0.001; otherwise a midpoint fan around mid(v1,v2)
+            // dispatched on the colour equalities (see below).
+            let (v0, v1, v2) = (verts[0], verts[1], verts[2]);
+            let dot = (v1.pos[0] - v0.pos[0]) * (v2.pos[0] - v0.pos[0])
+                + (v1.pos[1] - v0.pos[1]) * (v2.pos[1] - v0.pos[1])
+                + (v1.pos[2] - v0.pos[2]) * (v2.pos[2] - v0.pos[2]);
+            if dot.abs() >= 0.001 {
+                fan_around(&mut out, verts, centroid(verts));
+            } else {
+                let u = mid(v1.pos, v2.pos);
+                let m01 = mid(v0.pos, v1.pos);
+                let m20 = mid(v2.pos, v0.pos);
+                let (c0, c1, c2) = (v0.col, v1.col, v2.col);
+                if c0 != c1 {
+                    out.push([pv(u, c0), pv(v0.pos, c0), pv(m01, c0)]);
+                    out.push([pv(u, c1), pv(m01, c1), pv(v1.pos, c1)]);
+                } else {
+                    out.push([pv(u, c0), pv(v0.pos, c0), pv(v1.pos, c0)]);
+                }
+                if c0 != c2 {
+                    out.push([pv(u, c2), pv(v2.pos, c2), pv(m20, c2)]);
+                    out.push([pv(u, c0), pv(m20, c0), pv(v0.pos, c0)]);
+                } else {
+                    out.push([pv(u, c2), pv(v2.pos, c2), pv(v0.pos, c2)]);
+                }
+            }
+        }
+        // n=4 (non-alternating): polygon centroid fan.
         _ => fan_around(&mut out, verts, centroid(verts)),
     }
     out

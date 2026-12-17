@@ -124,8 +124,16 @@ pub(super) fn run(cmd: Cmd) -> Result<()> {
         Cmd::ExportPoints { input, output } => export::cmd_export_points(input, output),
         Cmd::ExportCubes { input, prefix } => export::cmd_export_cubes(input, prefix),
         Cmd::ExportSlice { input, output } => export::cmd_export_slice(input, output),
-        Cmd::ExportSprite2d { input, output } => export::cmd_export_sprite2d(input, output),
-        Cmd::ExportIso { input, output } => export::cmd_export_iso(input, output),
+        Cmd::ExportSprite2d {
+            input,
+            output,
+            config,
+        } => export::cmd_export_sprite2d(input, output, config),
+        Cmd::ExportIso {
+            input,
+            output,
+            config,
+        } => export::cmd_export_iso(input, output, config),
         Cmd::ImportObj { input, output } => import::cmd_import_obj(input, output),
         Cmd::ImportSprite { input, output } => import::cmd_import_sprite(input, output),
         Cmd::ExportComponent {

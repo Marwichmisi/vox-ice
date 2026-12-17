@@ -79,9 +79,12 @@ impl VoxIceApp {
                 Ok("export/model.ply".into())
             }
             "mc" => {
+                // `io_mc` axis/cw pref (shipped XYZ legacy default,
+                // independent from `io_obj`'s XZ-Y).
                 let opts = vox_formats::mesh::MeshOptions {
                     y_up: false,
                     cw: self.prefs.io_cw,
+                    axis: vox_formats::mesh::AxisMap::parse(&self.prefs.io_mc_axis),
                     ..Default::default()
                 };
                 let ply = vox_formats::mc::export_mc_ply(&model, &self.doc.palette, &opts);
@@ -113,17 +116,23 @@ impl VoxIceApp {
                 Ok("export/model.qb".into())
             }
             "2d" => {
-                let bytes = vox_formats::sprite2d::export_sprite_2d_png(&self.doc, 16, true, false)
-                    .map_err(|e| e.to_string())?;
+                let bytes = vox_formats::sprite2d::export_sprite_2d_png(
+                    &self.doc,
+                    self.prefs.io_2d_size,
+                    self.prefs.io_2d_shadow,
+                    self.prefs.io_2d_outline,
+                )
+                .map_err(|e| e.to_string())?;
                 std::fs::write(dir.join("model_2d.png"), bytes).map_err(|e| e.to_string())?;
                 Ok("export/model_2d.png".into())
             }
             "iso" => {
-                let bytes = vox_formats::iso::export_iso_png_ex(
-                    &self.doc,
-                    &vox_formats::iso::IsoParams::default(),
-                )
-                .map_err(|e| e.to_string())?;
+                let params = vox_formats::iso::IsoParams {
+                    outline: self.prefs.io_iso_outline,
+                    ..Default::default()
+                };
+                let bytes = vox_formats::iso::export_iso_png_ex(&self.doc, &params)
+                    .map_err(|e| e.to_string())?;
                 std::fs::write(dir.join("model_iso.png"), bytes).map_err(|e| e.to_string())?;
                 Ok("export/model_iso.png".into())
             }
@@ -134,13 +143,15 @@ impl VoxIceApp {
                 Ok("export/model_slice.png".into())
             }
             "cube" => {
+                // `io_cube` margin + axis pref.
                 let (obj, mtl) = vox_formats::volumes::export_cubes_obj(
                     &self.doc,
                     "model",
-                    0.1,
+                    self.prefs.io_cube_margin,
                     &vox_formats::mesh::MeshOptions {
                         scale: self.prefs.mesh_scale,
                         cw: self.prefs.io_cw,
+                        axis: vox_formats::mesh::AxisMap::parse(&self.prefs.io_mc_axis),
                         ..Default::default()
                     },
                 );
@@ -213,43 +224,7 @@ impl VoxIceApp {
                     .collect();
                 self.apply_palette_entries(entries, "pal mask");
             }
-            Some("sort") => {
-                let hue = |e: &[u8; 4]| -> f32 {
-                    let (r, g, b) = (
-                        e[0] as f32 / 255.0,
-                        e[1] as f32 / 255.0,
-                        e[2] as f32 / 255.0,
-                    );
-                    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
-                    if mx == mn || e[3] == 0 {
-                        return 999.0;
-                    }
-                    let d = mx - mn;
-                    if mx == r {
-                        (60.0 * ((g - b) / d) % 360.0 + 360.0) % 360.0
-                    } else if mx == g {
-                        60.0 * ((b - r) / d) + 120.0
-                    } else {
-                        60.0 * ((r - g) / d) + 240.0
-                    }
-                };
-                let mut rest: Vec<[u8; 4]> = self
-                    .doc
-                    .palette
-                    .entries()
-                    .iter()
-                    .skip(1)
-                    .map(|c| [c.r, c.g, c.b, c.a])
-                    .collect();
-                rest.sort_by(|a, b| {
-                    hue(a)
-                        .partial_cmp(&hue(b))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
-                let mut full = vec![[0u8; 4]];
-                full.extend(rest);
-                self.apply_palette_entries(full, "pal sort");
-            }
+            Some("sort") => self.sort_palette_by_hue(),
             _ => self.status = "pal: expected mask|sort".into(),
         }
         true
@@ -304,17 +279,36 @@ impl VoxIceApp {
             Some("close") => {
                 self.render_tex = None;
                 self.denoise_pending = None;
+                self.denoise_before = None;
+                self.denoise_after = None;
+                self.denoise_before_tex = None;
                 self.status = "denoise view closed".into();
             }
             Some("save") => {
+                // Save the stored "after" frame when a pair exists
+                // (the exact image shown); only re-denoise a fresh
+                // render when no exec/auto result is available.
+                if let Some(after) = self
+                    .denoise_pending
+                    .clone()
+                    .or_else(|| self.denoise_after.clone())
+                {
+                    let path = std::path::PathBuf::from(&self.prefs.export_dir).join("denoise.png");
+                    self.save_frame_png(&after, &path, "denoise save");
+                    return;
+                }
                 let Some((mut hdr, w, h, opts)) = self.denoise_source() else {
                     self.status = "denoise save: no model to render".into();
                     return;
                 };
+                let before = vox_render::apply_film(&hdr, w, h, &opts);
                 if let Some(path) = resolve("intel_oidn") {
                     let _ = vox_render::denoise_plugin::denoise_oidn(&mut hdr, w, h, &path);
                 }
                 let frame = vox_render::apply_film(&hdr, w, h, &opts);
+                self.denoise_before = Some(before);
+                self.denoise_after = Some(frame.clone());
+                self.denoise_pending = Some(frame.clone());
                 let path = std::path::PathBuf::from(&self.prefs.export_dir).join("denoise.png");
                 self.save_frame_png(&frame, &path, "denoise save");
             }
@@ -324,11 +318,15 @@ impl VoxIceApp {
                     return;
                 };
                 self.status = format!("denoiser : samples {}", self.pt_passes.max(1));
+                let before = vox_render::apply_film(&hdr, w, h, &opts);
                 match resolve(plugin_name) {
                     Some(path)
                         if vox_render::denoise_plugin::denoise_oidn(&mut hdr, w, h, &path) =>
                     {
-                        self.denoise_pending = Some(vox_render::apply_film(&hdr, w, h, &opts));
+                        let after = vox_render::apply_film(&hdr, w, h, &opts);
+                        self.denoise_before = Some(before);
+                        self.denoise_after = Some(after.clone());
+                        self.denoise_pending = Some(after);
                         self.status = format!(
                             "denoise exec: filtered via {} ({} passes)",
                             path.display(),

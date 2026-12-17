@@ -113,12 +113,113 @@ impl VoxIceApp {
         }
         match *cmd {
             "help" => {
-                self.status = "console: set pt_mode|cam_slot|pt_b_*|rm_b_*|b_mirror_*|b_axis_* · cam focus|face|x|y|z · sel_all|sel_none|sel_inv · copy|cut|paste · zero|full|fill|inv · size|shrink|fit · flip|loop|rot90|rot|scale|x2|xh|repeat|mir|dia <axis> · dil|ero|flood · xs <path> · task stop|status · denoise exec|save|close [name] · o <fmt> · lay_name <id> <name>".into();
+                self.status = "console: set pt_mode|cam_slot|opos_x|y|z|pt_b_*|rm_b_*|b_mirror_*|b_axis_* · cam focus|face|save|load|x|y|z · sel_all|sel_none|sel_inv|sel_col · copy|cut|paste · zero|full|fill|inv · size|shrink|fit · flip|loop|rot90|rot|scale|x2|xh|repeat|mir|dia <axis> · dil|ero|flood|floodfill · prim <shape> [r] · pal_sel|pal_set|pal_add|pal_mul · xs|xs_load <path> · task play|stop|photo|spin|anim · denoise exec|save|close [name] · o <fmt> · lay_name|lay_vis|lay_col|lay_sort · oalign|oflip|osel_layer|s_patt|onewpatt|ounion|ointer".into();
             }
             "task" => match arg(1) {
                 Some("stop") => {
                     self.pt_playing = false;
                     self.status = "task stopped".into();
+                }
+                Some("play") => {
+                    self.render_pt = true;
+                    self.mode = Mode::Render;
+                    self.pt_playing = true;
+                    if self.pt_passes >= 256 {
+                        self.pt_accum = None;
+                        self.pt_passes = 0;
+                        self.pt_auto_done = false;
+                    }
+                    self.status = "task play: progressive PT running".into();
+                }
+                Some("photo") => match self.doc.models.first().cloned() {
+                    Some(m) => {
+                        let f = self.render_current_frame(&m, self.render_size, 0);
+                        let path = std::path::Path::new(&self.prefs.export_dir).join("photo.png");
+                        self.save_frame_png(&f, &path, "task photo");
+                    }
+                    None => self.status = "task photo: no model".into(),
+                },
+                Some("spin") => {
+                    // Synchronous turntable sweep to export/turntable.
+                    match self.doc.models.first().cloned() {
+                        Some(m) => {
+                            let size = 256u32.min(self.prefs.render_buffer.max(64));
+                            let mut written = 0usize;
+                            let frames = self.turntable_frames.max(1);
+                            for i in 0..frames {
+                                let ang = self.turntable_angle_deg * i as f32 / frames as f32;
+                                let cam =
+                                    vox_render::raycast::frame_camera(&m, 45.0 + ang, 35.0, 50.0);
+                                let f = vox_render::render_model(
+                                    &m,
+                                    &self.doc.palette,
+                                    &cam,
+                                    size,
+                                    size,
+                                    &vox_render::raycast::RenderOpts {
+                                        ambient: self.prefs.ambient,
+                                        cell_size: self.cell_size,
+                                        cell_inset: if self.render_shape == RenderShape::Lego {
+                                            self.lego_inset
+                                        } else {
+                                            0.0
+                                        },
+                                        ..Default::default()
+                                    },
+                                );
+                                let p = std::path::PathBuf::from(format!(
+                                    "{}/turntable_{:02}.png",
+                                    self.prefs.export_dir, i
+                                ));
+                                if let Some(img) =
+                                    image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone())
+                                {
+                                    let _ = std::fs::create_dir_all(&self.prefs.export_dir);
+                                    if img.save(&p).is_ok() {
+                                        written += 1;
+                                    }
+                                }
+                            }
+                            self.status = format!("task spin: wrote {written} frame(s)");
+                        }
+                        None => self.status = "task spin: no model".into(),
+                    }
+                }
+                Some("anim") => {
+                    // Render every animation frame to export/anim_NN.png
+                    // (same loop as the Render tab button).
+                    let anims = vox_core::scene::parse_scene(&self.doc.raw_chunks)
+                        .map(|g| vox_core::world::animation_models(&g))
+                        .unwrap_or_default();
+                    if anims.is_empty() {
+                        self.status = "task anim: no animation frames".into();
+                    } else {
+                        let size = 256u32.min(self.prefs.render_buffer.max(64));
+                        let mut written = 0usize;
+                        for (pos, (fr, mid)) in anims.iter().enumerate() {
+                            if let Some((lo, hi)) = self.anim_range {
+                                if pos < lo || pos > hi {
+                                    continue;
+                                }
+                            }
+                            if let Some(m) = self.doc.models.get(*mid as usize) {
+                                let f = self.render_current_frame(m, size, 0);
+                                let p = std::path::PathBuf::from(format!(
+                                    "{}/anim_{fr:02}.png",
+                                    self.prefs.export_dir
+                                ));
+                                if let Some(img) =
+                                    image::RgbaImage::from_raw(f.width, f.height, f.rgba.clone())
+                                {
+                                    let _ = std::fs::create_dir_all(&self.prefs.export_dir);
+                                    if img.save(&p).is_ok() {
+                                        written += 1;
+                                    }
+                                }
+                            }
+                        }
+                        self.status = format!("task anim: wrote {written} frame(s)");
+                    }
                 }
                 _ => {
                     self.status = format!(
@@ -179,10 +280,33 @@ impl VoxIceApp {
                     Some("msel") => self.world_brush = WorldBrush::Marquee,
                     Some("wrap") => self.world_brush = WorldBrush::Wrap,
                     Some("patt") => self.world_brush = WorldBrush::Pattern,
+                    Some("dup") => self.world_brush = WorldBrush::Duplicate,
                     _ => {
-                        self.status = "b_obj: move|msel|wrap|patt".into();
+                        self.status = "b_obj: move|msel|wrap|patt|dup".into();
                     }
                 },
+                Some(var @ ("opos_x" | "opos_y" | "opos_z")) => {
+                    // `set opos_<axis> <int>`: absolute frame-0
+                    // translation component of the selected object.
+                    let axis = Self::axis_of(&var["opos_".len()..]).unwrap_or(0);
+                    let val: Option<i32> = arg(2).and_then(|s| s.parse().ok());
+                    match (val, self.selected_node) {
+                        (Some(v), Some(id)) => {
+                            self.apply_scene_op("set opos", |g| {
+                                let cur = match g.node(id) {
+                                    Some(vox_core::scene::Node::Transform { frames, .. }) => {
+                                        frames.first().map(|f| f.translation).unwrap_or([0; 3])
+                                    }
+                                    _ => [0; 3],
+                                };
+                                let mut t = cur;
+                                t[axis] = v;
+                                vox_core::world::set_transform_translation(g, id, t)
+                            });
+                        }
+                        _ => self.status = "set opos needs int + selected object".into(),
+                    }
+                }
                 Some(var)
                     if var.starts_with("pt_b_")
                         || var.starts_with("rm_b_")
@@ -222,6 +346,28 @@ impl VoxIceApp {
                 _ => self.status = format!("set: unsupported variable {:?}", arg(1)),
             },
             "cam" => match arg(1) {
+                Some("save") | Some("load") => {
+                    let slot: Option<usize> = arg(2)
+                        .and_then(|s| s.parse().ok())
+                        .filter(|n: &usize| *n < 10)
+                        .or(Some(self.cam_slot));
+                    match (arg(1), slot) {
+                        (Some("save"), Some(n)) => {
+                            self.cam_slots[n] = Some(self.camera);
+                            self.prefs.cam_slots = self.cam_slots;
+                            self.status = format!("cam save slot {n}");
+                        }
+                        (Some("load"), Some(n)) => match self.cam_slots[n] {
+                            Some(cam) => {
+                                self.camera = cam;
+                                self.cam_slot = n;
+                                self.status = format!("cam load slot {n}");
+                            }
+                            None => self.status = format!("cam load: slot {n} empty"),
+                        },
+                        _ => self.status = "cam save|load needs slot 0..9".into(),
+                    }
+                }
                 Some("focus") => {
                     self.camera.target_offset = [0.0; 3];
                     self.camera.zoom = 1.0;
@@ -242,6 +388,13 @@ impl VoxIceApp {
                 }
                 _ => self.status = "cam: expected focus|face|x|y|z".into(),
             },
+            "xs_load" => match arg(1) {
+                Some(p) => {
+                    self.xs_path = p.to_string();
+                    self.execute_xs();
+                }
+                None => self.status = "xs_load needs a shader path".into(),
+            },
             "xs" => match arg(1) {
                 Some(p) => {
                     self.xs_path = p.to_string();
@@ -259,10 +412,53 @@ impl VoxIceApp {
                     .unwrap_or_default();
                 match id {
                     Some(id) if !name.is_empty() => self.apply_scene_op("rename layer", |g| {
+                        vox_core::world::ensure_layers(g, 32);
                         vox_core::world::rename_layer(g, id, &name)
                     }),
                     _ => self.status = "lay_name needs id and name".into(),
                 }
+            }
+            "lay_vis" => {
+                // `lay_vis <id> <0|1>`: 1 = shown, 0 = hidden.
+                let parsed = (
+                    arg(1).and_then(|s| s.parse::<i32>().ok()),
+                    arg(2).and_then(|s| s.parse::<i32>().ok()),
+                );
+                match parsed {
+                    (Some(id), Some(v)) => {
+                        self.apply_scene_op("lay_vis", |g| {
+                            vox_core::world::ensure_layers(g, 32);
+                            vox_core::world::set_layer_hidden(g, id, v == 0)
+                        });
+                    }
+                    _ => self.status = "lay_vis needs id and 0|1".into(),
+                }
+            }
+            "lay_col" => {
+                // `lay_col <id> <r> <g> <b>` (0..255 each).
+                let rgb = (|| {
+                    Some([
+                        arg(2)?.parse::<u8>().ok()?,
+                        arg(3)?.parse::<u8>().ok()?,
+                        arg(4)?.parse::<u8>().ok()?,
+                    ])
+                })();
+                match (arg(1).and_then(|s| s.parse::<i32>().ok()), rgb) {
+                    (Some(id), Some(c)) => {
+                        self.apply_scene_op("lay_col", |g| {
+                            vox_core::world::ensure_layers(g, 32);
+                            vox_core::world::set_layer_color(g, id, c)
+                        });
+                    }
+                    _ => self.status = "lay_col needs id r g b".into(),
+                }
+            }
+            "lay_sort" => {
+                self.apply_scene_op("lay_sort", |g| {
+                    vox_core::world::ensure_layers(g, 32);
+                    vox_core::world::sort_layers_by_name(g);
+                    true
+                });
             }
             other => {
                 self.status = format!("unknown command '{other}' (type help)");

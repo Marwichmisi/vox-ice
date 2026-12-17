@@ -113,12 +113,13 @@ impl VoxIceApp {
                         });
                     }
                 }
-                // World brush modes M/N/P.
-                let (km2, kn2, kp2) = ui.ctx().input(|i| {
+                // World brush modes M/N/P (+D duplicate).
+                let (km2, kn2, kp2, kd2) = ui.ctx().input(|i| {
                     (
                         i.key_pressed(egui::Key::M),
                         i.key_pressed(egui::Key::N),
                         i.key_pressed(egui::Key::P),
+                        i.key_pressed(egui::Key::D),
                     )
                 });
                 if km2 {
@@ -130,6 +131,9 @@ impl VoxIceApp {
                 } else if kp2 {
                     self.world_brush = WorldBrush::Pattern;
                     self.status = "world brush: pattern".into();
+                } else if kd2 {
+                    self.world_brush = WorldBrush::Duplicate;
+                    self.status = "world brush: duplicate".into();
                 }
             }
         }

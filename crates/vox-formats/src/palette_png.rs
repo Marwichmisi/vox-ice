@@ -59,12 +59,12 @@ mod tests {
 
     #[test]
     fn png_round_trip_on_synthetic() {
-        let bytes = std::fs::read(
-            "/media/marwane/70C22D9422EFD8893/REA/vox/MagicaVoxel-0.99.7.1-win64/palette/pal0.png",
-        );
-        let Ok(bytes) = bytes else { return };
-        let pal = parse_palette_png(&bytes).unwrap();
-        assert_eq!(pal.get(1), Rgba::new(255, 255, 255, 255));
+        // Truly synthetic: encode our own palette, decode, compare.
+        // (The shipped pal0.png is covered by the env-gated
+        // shipped_bundle_palettes_parse_when_present test.)
+        let mut pal = Palette::default();
+        pal.set(1, Rgba::new(255, 255, 255, 255));
+        pal.set(200, Rgba::new(12, 34, 56, 255));
         let out = palette_to_png(&pal).unwrap();
         let back = parse_palette_png(&out).unwrap();
         assert_eq!(back, pal);

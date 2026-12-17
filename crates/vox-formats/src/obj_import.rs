@@ -45,7 +45,9 @@ pub(crate) struct Tri {
 fn resolve_idx(tok: &str, len: usize) -> Option<usize> {
     let v: i64 = tok.parse().ok()?;
     if v > 0 {
-        Some((v - 1) as usize)
+        // Positive indices must reference an already-declared vertex.
+        let i = (v - 1) as usize;
+        (i < len).then_some(i)
     } else if v < 0 {
         len.checked_sub((-v) as usize)
     } else {

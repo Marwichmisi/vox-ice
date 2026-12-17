@@ -13,6 +13,11 @@ pub enum ProjMode {
     Perspective,
     Orthographic,
     Iso,
+    /// Free-fly perspective (reference `cam_mode` Free): same
+    /// projection math as Perspective; the difference is the
+    /// drag vocabulary (span/zoom/focus/rotate keys), which this
+    /// editor always enables.
+    Free,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -138,7 +143,7 @@ fn basis_for(cam: &OrbitCamera, rect: Rect, center: [f32; 3], max_dim: f32) -> V
         up,
         forward,
         scale,
-        perspective: cam.projection == ProjMode::Perspective,
+        perspective: matches!(cam.projection, ProjMode::Perspective | ProjMode::Free),
         tan_half: (cam.fov_deg.clamp(1.0, 179.0).to_radians() / 2.0).tan(),
     }
 }
@@ -371,5 +376,26 @@ mod tests {
             dot(dw, bw.forward) < dot(dn, bn.forward),
             "wide FOV bends corner ray more"
         );
+    }
+    #[test]
+    fn free_projection_matches_perspective() {
+        let rect = rect();
+        let model = model();
+        let mut persp = OrbitCamera::default();
+        persp.projection = ProjMode::Perspective;
+        let mut free = persp;
+        free.projection = ProjMode::Free;
+        let bp = basis(&persp, &model, rect);
+        let bf = basis(&free, &model, rect);
+        assert_eq!(bp.forward, bf.forward);
+        assert_eq!(bp.up, bf.up);
+        let (_, dp) = ray_for_pointer(&bp, rect, egui::pos2(20.0, 180.0));
+        let (_, df) = ray_for_pointer(&bf, rect, egui::pos2(20.0, 180.0));
+        assert_eq!(dp, df, "Free uses perspective ray divergence");
+        let mut iso = persp;
+        iso.projection = ProjMode::Iso;
+        let bi = basis(&iso, &model, rect);
+        let (_, di) = ray_for_pointer(&bi, rect, egui::pos2(20.0, 180.0));
+        assert_eq!(di, bi.forward, "Iso rays stay parallel");
     }
 }

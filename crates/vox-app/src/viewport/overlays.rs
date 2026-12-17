@@ -67,10 +67,40 @@ pub(super) fn draw_overlays(
         }
     }
     if popts.axes {
+        draw_axes_lines(&painter, rect, b);
+    }
+    if popts.view_cube {
         draw_view_cube(&painter, rect, b);
     }
     if popts.ruler {
         draw_ruler(&painter, rect, b, model_size);
+    }
+}
+
+/// Three world-axis direction lines at the top-left corner.
+fn draw_axes_lines(painter: &egui::Painter, rect: Rect, b: &ViewBasis) {
+    let origin = rect.left_top() + egui::vec2(34.0, 34.0);
+    let (center, _) = project(b, rect, b.target);
+    let cols = [
+        Color32::from_rgb(196, 90, 46),
+        Color32::from_rgb(217, 142, 50),
+        Color32::from_rgb(84, 130, 140),
+    ];
+    for (axis, col) in cols.iter().enumerate() {
+        let mut tip = b.target;
+        tip[axis] += 10.0;
+        let (p1, _) = project(b, rect, tip);
+        let d = p1 - center;
+        let len = d.length();
+        let end = if len > 0.01 {
+            origin + d / len * 26.0
+        } else {
+            origin
+        };
+        painter.add(egui::Shape::line_segment(
+            [origin, end],
+            Stroke::new(2.0, *col),
+        ));
     }
 }
 
@@ -200,10 +230,7 @@ fn draw_ruler(painter: &egui::Painter, rect: Rect, b: &ViewBasis, model_size: [u
     } else {
         8
     };
-    // Bottom ruler (world X at y=0, z=0).
-    let mut x = 0u32;
-    let mut tick_i = 0u32;
-    while x <= model_size[0] {
+    for (x, labeled) in ruler_ticks(model_size[0], step) {
         let (p, _) = project(b, rect, [x as f32, 0.0, 0.0]);
         if p.x >= rect.left() && p.x <= rect.right() {
             painter.add(egui::Shape::line_segment(
@@ -213,7 +240,7 @@ fn draw_ruler(painter: &egui::Painter, rect: Rect, b: &ViewBasis, model_size: [u
                 ],
                 Stroke::new(1.0, col),
             ));
-            if tick_i.is_multiple_of(4) || x == model_size[0] {
+            if labeled {
                 painter.text(
                     egui::pos2(p.x, rect.bottom() - 12.0),
                     egui::Align2::CENTER_CENTER,
@@ -223,13 +250,8 @@ fn draw_ruler(painter: &egui::Painter, rect: Rect, b: &ViewBasis, model_size: [u
                 );
             }
         }
-        x += step;
-        tick_i += 1;
     }
-    // Left ruler (world Z at x=0, y=0).
-    let mut z = 0u32;
-    let mut tick_j = 0u32;
-    while z <= model_size[2] {
+    for (z, labeled) in ruler_ticks(model_size[2], step) {
         let (p, _) = project(b, rect, [0.0, 0.0, z as f32]);
         if p.y >= rect.top() && p.y <= rect.bottom() {
             painter.add(egui::Shape::line_segment(
@@ -239,7 +261,7 @@ fn draw_ruler(painter: &egui::Painter, rect: Rect, b: &ViewBasis, model_size: [u
                 ],
                 Stroke::new(1.0, col),
             ));
-            if tick_j.is_multiple_of(4) || z == model_size[2] {
+            if labeled {
                 painter.text(
                     egui::pos2(rect.left() + 12.0, p.y),
                     egui::Align2::CENTER_CENTER,
@@ -249,7 +271,40 @@ fn draw_ruler(painter: &egui::Painter, rect: Rect, b: &ViewBasis, model_size: [u
                 );
             }
         }
-        z += step;
-        tick_j += 1;
+    }
+}
+
+/// Pure ruler tick computation: `(value, labeled)` every `step`
+/// world units, labeled every fourth tick and at the far end.
+fn ruler_ticks(max: u32, step: u32) -> Vec<(u32, bool)> {
+    let mut out = Vec::new();
+    let mut v = 0u32;
+    let mut i = 0u32;
+    loop {
+        out.push((v, i.is_multiple_of(4) || v == max));
+        if v >= max {
+            break;
+        }
+        v = (v + step).min(max);
+        i += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ruler_ticks;
+
+    #[test]
+    fn ruler_ticks_label_every_fourth_and_end() {
+        let t = ruler_ticks(10, 1);
+        assert_eq!(t.len(), 11);
+        assert_eq!(t[0], (0, true));
+        assert_eq!(t[1], (1, false));
+        assert_eq!(t[4], (4, true));
+        assert_eq!(t[10], (10, true));
+        let coarse = ruler_ticks(20, 8);
+        assert_eq!(coarse, vec![(0, true), (8, false), (16, false), (20, true)]);
+        assert_eq!(ruler_ticks(0, 1), vec![(0, true)]);
     }
 }

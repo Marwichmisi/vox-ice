@@ -87,6 +87,10 @@ impl VoxIceApp {
             ui.checkbox(&mut self.paint_opts.axes, tr_key(&self.dict, "Axes"));
             ui.checkbox(&mut self.paint_opts.ruler, tr_key(&self.dict, "Ruler"));
             ui.checkbox(
+                &mut self.paint_opts.view_cube,
+                tr_key(&self.dict, "View Cube"),
+            );
+            ui.checkbox(
                 &mut self.paint_opts.bg_objects,
                 tr_key(&self.dict, "BG Objects"),
             );

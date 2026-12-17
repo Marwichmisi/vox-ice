@@ -26,7 +26,7 @@ impl eframe::App for VoxIceApp {
                     self.load_from(p);
                     break;
                 }
-                "vox" | "ice" | "obj" | "png" | "jpg" | "jpeg" | "qb" | "xraw" => {
+                "vox" | "ice" | "obj" | "png" | "jpg" | "jpeg" | "qb" | "xraw" | "slab" => {
                     // Model drop: load as pattern; in world mode
                     // also place it into the scene (reference
                     // pattern preview drag & drop).
@@ -49,6 +49,19 @@ impl eframe::App for VoxIceApp {
         self.drain_window_snap();
         self.drain_screen_pick(ui.ctx());
         if let Some(f) = self.denoise_pending.take() {
+            // Before/after pair (R-08): build the "before" texture
+            // alongside the drained "after" frame.
+            if let Some(before) = self.denoise_before.clone() {
+                let bimg = egui::ColorImage::from_rgba_unmultiplied(
+                    [before.width as usize, before.height as usize],
+                    &before.rgba,
+                );
+                self.denoise_before_tex = Some(ui.ctx().load_texture(
+                    "denoise-before",
+                    bimg,
+                    egui::TextureOptions::default(),
+                ));
+            }
             let img = egui::ColorImage::from_rgba_unmultiplied(
                 [f.width as usize, f.height as usize],
                 &f.rgba,
@@ -112,7 +125,14 @@ impl eframe::App for VoxIceApp {
             if due {
                 let target = self.autosave_path();
                 if let Some(bytes) = self.doc_bytes_for(&target) {
-                    if std::fs::write(&target, bytes).is_ok() {
+                    if std::fs::write(&target, &bytes).is_ok() {
+                        // Mirror to ./autosave.vox so startup
+                        // recovery finds it regardless of the
+                        // project folder (P-05).
+                        let cwd_copy = PathBuf::from("autosave.vox");
+                        if target != cwd_copy {
+                            let _ = std::fs::write(&cwd_copy, &bytes);
+                        }
                         self.last_autosave = Some(now);
                     }
                 }

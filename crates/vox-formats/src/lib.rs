@@ -11,6 +11,7 @@
 //! never silently dropped.
 
 pub mod act;
+pub mod configtxt;
 pub mod dict;
 pub mod hdr;
 pub mod iso;

@@ -64,13 +64,28 @@ impl VoxIceApp {
                     });
                 }
             }
-            "rot_z" => {
-                let (w, h) = ((hi[0] - lo[0] + 1) as i32, (hi[1] - lo[1] + 1) as i32);
+            "rot_x" | "rot_y" | "rot_z" => {
+                // Rotate the selection 90 degrees within its bbox
+                // around the named axis (cyclic, matching rot90 +dir).
+                let axis = match kind {
+                    "rot_x" => 0usize,
+                    "rot_y" => 1usize,
+                    _ => 2usize,
+                };
+                let (u, v) = match axis {
+                    0 => (2usize, 1usize),
+                    1 => (2usize, 0usize),
+                    _ => (0usize, 1usize),
+                };
+                let du = (hi[u] - lo[u] + 1) as i32;
+                let dv = (hi[v] - lo[v] + 1) as i32;
                 for &(x, y, z) in &self.selection {
                     let idx = model.get(x as u32, y as u32, z as u32).unwrap_or(0);
-                    let (rx, ry) = (h - 1 - (y as i32 - lo[1] as i32), x as i32 - lo[0] as i32);
-                    let _ = w;
-                    let c = [lo[0] as i32 + rx, lo[1] as i32 + ry, z as i32];
+                    let p = [x as i32, y as i32, z as i32];
+                    let mut c = p;
+                    c[u] = lo[u] as i32 + (dv - 1 - (p[v] - lo[v] as i32));
+                    c[v] = lo[v] as i32 + (p[u] - lo[u] as i32);
+                    let _ = du;
                     if c.iter().zip(size).any(|(&v, m)| v < 0 || v as u32 >= m) {
                         refuse = true;
                         break;

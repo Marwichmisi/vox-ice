@@ -55,16 +55,17 @@ fn mono_fan_shapes() {
 #[test]
 fn multi_centroid_fan_splits_bichromatic_edges() {
     // n=3, colours a b b: 2 bichromatic edges -> 2+1+2 tris.
+    // (Non-right triangle: dot = 0.5 >= 0.001 takes the centroid fan.)
     let tri3 = vec![
         v(0.0, 0.0, 0.0, 1),
-        v(1.0, 0.0, 0.0, 2),
-        v(0.0, 1.0, 0.0, 2),
+        v(1.0, 0.2, 0.0, 2),
+        v(0.3, 1.0, 0.0, 2),
     ];
     let out = subdivide(&tri3);
     assert_eq!(out.len(), 5);
     assert!(all_mono(&out));
     assert!(
-        (area_z(&out) - 0.5).abs() < 1e-6,
+        (area_z(&out) - 0.47).abs() < 1e-6,
         "centroid fan tiles the triangle"
     );
     // n=4 non-alternating a a b c: 1 mono + 3 bichromatic -> 7 tris.
@@ -181,4 +182,28 @@ fn n6_mono_hexagon_identity_and_shift() {
         "shifted area {}",
         area_z(&out2)
     );
+}
+
+#[test]
+fn n3_degenerate_dot_takes_midpoint_fallback() {
+    // Right angle at v0: (v1-v0).(v2-v0) = 0 < 0.001 -> REA
+    // fallback around mid(v1,v2) (Evidence ev_a64c3aed…).
+    let tri3 = vec![
+        v(0.5, 0.5, 0.0, 1),
+        v(0.0, 0.5, 0.0, 2),
+        v(0.5, 0.0, 0.0, 3),
+    ];
+    let out = subdivide(&tri3);
+    assert_eq!(out.len(), 4, "all-distinct colours -> 2+2 fallback tris");
+    assert!(all_mono(&out));
+    // First triangle: (mid(v1,v2) c1, v0 c1, mid(v0,v1) c1).
+    assert_eq!(out[0][0].0, [0.25, 0.25, 0.0]);
+    assert_eq!(out[0][0].1, 1);
+    assert_eq!(out[0][1].0, [0.5, 0.5, 0.0]);
+    assert_eq!(out[0][2].0, [0.25, 0.5, 0.0]);
+    // Second: (U c2, mid01 c2, v1 c2).
+    assert_eq!(out[1][0].1, 2);
+    assert_eq!(out[1][2].0, [0.0, 0.5, 0.0]);
+    // Degenerate fan still tiles the same right triangle (area .125).
+    assert!((area_z(&out) - 0.125).abs() < 1e-6, "area {}", area_z(&out));
 }

@@ -17,17 +17,10 @@ impl VoxIceApp {
                 }
                 ui.horizontal(|ui| {
                     if ui.button(tr_key(&self.dict, "Expand All")).clicked() {
-                        self.collapsed_groups.clear();
+                        self.expand_all_groups();
                     }
                     if ui.button(tr_key(&self.dict, "Collapse All")).clicked() {
-                        self.collapsed_groups = graph
-                            .nodes
-                            .iter()
-                            .filter_map(|n| match n {
-                                vox_core::scene::Node::Group { id, .. } => Some(*id),
-                                _ => None,
-                            })
-                            .collect();
+                        self.collapse_all_groups();
                     }
                 });
                 egui::ScrollArea::vertical()
