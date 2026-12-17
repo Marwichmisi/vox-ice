@@ -12,7 +12,10 @@ impl VoxIceApp {
                 .prefix("TT frames"),
         );
         ui.add(egui::Slider::new(&mut self.turntable_angle_deg, 1.0..=90.0).text("TT angle"));
-        ui.checkbox(&mut self.turntable_blur, "TT motion blur");
+        ui.checkbox(
+            &mut self.turntable_blur,
+            tr_key(&self.dict, "TT motion blur"),
+        );
         if ui
             .button(format!("Turntable {}", self.turntable_frames))
             .clicked()

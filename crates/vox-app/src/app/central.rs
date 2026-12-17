@@ -27,9 +27,10 @@ impl VoxIceApp {
                     // Orbit with right mouse.
                     if response.dragged_by(PointerButton::Secondary) {
                         let d = response.drag_delta();
-                        self.camera.azimuth_deg -= d.x * 0.3;
-                        self.camera.elevation_deg =
-                            (self.camera.elevation_deg + d.y * 0.3).clamp(-85.0, 85.0);
+                        self.camera.azimuth_deg -= d.x * 0.3 * self.prefs.cam_rotate_speed;
+                        self.camera.elevation_deg = (self.camera.elevation_deg
+                            + d.y * 0.3 * self.prefs.cam_rotate_speed)
+                            .clamp(-85.0, 85.0);
                     }
                     // Camera-control drag keys (hotkey.txt):
                     // SPACE span/pan, Z zoom, X focus (dolly),
@@ -48,12 +49,14 @@ impl VoxIceApp {
                         {
                             let d = response.drag_delta();
                             if k_k {
-                                self.camera.azimuth_deg -= d.x * 0.3;
-                                self.camera.elevation_deg =
-                                    (self.camera.elevation_deg + d.y * 0.3).clamp(-85.0, 85.0);
+                                self.camera.azimuth_deg -= d.x * 0.3 * self.prefs.cam_rotate_speed;
+                                self.camera.elevation_deg = (self.camera.elevation_deg
+                                    + d.y * 0.3 * self.prefs.cam_rotate_speed)
+                                    .clamp(-85.0, 85.0);
                             } else if k_z {
-                                self.camera.zoom =
-                                    (self.camera.zoom * (1.0 - d.y * 0.01)).clamp(0.15, 8.0);
+                                self.camera.zoom = (self.camera.zoom
+                                    * (1.0 - d.y * 0.01 * self.prefs.cam_zoom_speed))
+                                    .clamp(0.15, 8.0);
                             } else if let Some(model) = self.doc.models.first() {
                                 let b = crate::camera::basis(&self.camera, model, rect);
                                 let (vec, sign) = if k_x {
@@ -75,30 +78,32 @@ impl VoxIceApp {
                     // Wheel zoom.
                     let scroll = ui.ctx().input(|i| i.smooth_scroll_delta.y);
                     if scroll != 0.0 && response.hovered() {
-                        self.camera.zoom =
-                            (self.camera.zoom * (1.0 + scroll * 0.02)).clamp(0.15, 8.0);
+                        self.camera.zoom = (self.camera.zoom
+                            * (1.0 + scroll * 0.02 * self.prefs.cam_zoom_speed))
+                            .clamp(0.15, 8.0);
                     }
                     // WASDQE pan (world axes, z up).
                     if !editing_text && response.hovered() {
+                        let pan_step = 0.4 * self.prefs.cam_pan_speed;
                         let pan = ui.ctx().input(|i| {
                             let mut p = [0.0f32; 3];
                             if i.key_down(egui::Key::D) {
-                                p[0] += 0.4;
+                                p[0] += pan_step;
                             }
                             if i.key_down(egui::Key::A) {
-                                p[0] -= 0.4;
+                                p[0] -= pan_step;
                             }
                             if i.key_down(egui::Key::W) {
-                                p[1] += 0.4;
+                                p[1] += pan_step;
                             }
                             if i.key_down(egui::Key::S) {
-                                p[1] -= 0.4;
+                                p[1] -= pan_step;
                             }
                             if i.key_down(egui::Key::E) {
-                                p[2] += 0.4;
+                                p[2] += pan_step;
                             }
                             if i.key_down(egui::Key::Q) {
-                                p[2] -= 0.4;
+                                p[2] -= pan_step;
                             }
                             p
                         });

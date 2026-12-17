@@ -7,28 +7,51 @@ use super::*;
 impl VoxIceApp {
     pub(super) fn render_tab_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.label("Shape:");
-            ui.selectable_value(&mut self.render_shape, RenderShape::Cube, "Cube");
-            ui.selectable_value(&mut self.render_shape, RenderShape::Lego, "Lego");
+            ui.label(tr_key(&self.dict, "Shape:"));
+            ui.selectable_value(
+                &mut self.render_shape,
+                RenderShape::Cube,
+                tr_key(&self.dict, "Cube"),
+            );
+            ui.selectable_value(
+                &mut self.render_shape,
+                RenderShape::Lego,
+                tr_key(&self.dict, "Lego"),
+            );
             ui.selectable_value(
                 &mut self.render_shape,
                 RenderShape::MarchingCubes,
-                "Marching Cubes",
+                tr_key(&self.dict, "Marching Cubes"),
             );
-            ui.selectable_value(&mut self.render_shape, RenderShape::Sphere, "Sphere");
-            ui.selectable_value(&mut self.render_shape, RenderShape::Cylinder, "Cylinder");
-            ui.selectable_value(&mut self.render_shape, RenderShape::Clay, "Clay");
+            ui.selectable_value(
+                &mut self.render_shape,
+                RenderShape::Sphere,
+                tr_key(&self.dict, "Sphere"),
+            );
+            ui.selectable_value(
+                &mut self.render_shape,
+                RenderShape::Cylinder,
+                tr_key(&self.dict, "Cylinder"),
+            );
+            ui.selectable_value(
+                &mut self.render_shape,
+                RenderShape::Clay,
+                tr_key(&self.dict, "Clay"),
+            );
             ui.add(egui::Slider::new(&mut self.render_size, 64..=1024).text("Size"));
             // The `render_buffer` preference caps every
             // render/snap size produced from this tab.
             self.render_size = self.render_size.min(self.prefs.render_buffer.max(64));
-            if ui.checkbox(&mut self.render_pt, "Path Trace").changed() {
+            if ui
+                .checkbox(&mut self.render_pt, tr_key(&self.dict, "Path Trace"))
+                .changed()
+            {
                 self.render_tex = None;
             }
             if self.render_pt {
                 ui.add(egui::Slider::new(&mut self.render_spp, 1..=256).text("SPP"));
             }
-            if ui.button("Re-render").clicked() {
+            if ui.button(tr_key(&self.dict, "Re-render")).clicked() {
                 self.pt_accum = None;
                 self.pt_passes = 0;
                 self.render_tex = None;
@@ -47,7 +70,7 @@ impl VoxIceApp {
                     }
                 }
             }
-            if ui.button("Snap PNG").clicked() {
+            if ui.button(tr_key(&self.dict, "Snap PNG")).clicked() {
                 if let Some(m) = self.doc.models.first().cloned() {
                     let f = self.render_current_frame(&m, self.render_size, 0);
                     self.save_frame_png(
@@ -60,7 +83,7 @@ impl VoxIceApp {
                 }
             }
             self.turntable_panel(ui);
-            if ui.button("Render Anim").clicked() {
+            if ui.button(tr_key(&self.dict, "Render Anim")).clicked() {
                 let anims = vox_core::scene::parse_scene(&self.doc.raw_chunks)
                     .map(|g| vox_core::world::animation_models(&g))
                     .unwrap_or_default();
@@ -107,35 +130,45 @@ impl VoxIceApp {
         });
         if self.render_pt {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Sun:");
+                ui.label(tr_key(&self.dict, "Sun:"));
                 ui.add(egui::Slider::new(&mut self.sun_pitch_deg, -85.0..=85.0).text("Pitch"));
                 ui.add(egui::Slider::new(&mut self.sun_yaw_deg, -180.0..=180.0).text("Yaw"));
                 ui.add(egui::Slider::new(&mut self.sun_radius_deg, 0.1..=10.0).text("Area deg"));
-                ui.label("Sky:");
+                ui.label(tr_key(&self.dict, "Sky:"));
                 ui.selectable_value(
                     &mut self.sky_mode,
                     vox_render::SkyMode::Gradient,
-                    "Gradient",
+                    tr_key(&self.dict, "Gradient"),
                 );
-                ui.selectable_value(&mut self.sky_mode, vox_render::SkyMode::Uniform, "Uniform");
+                ui.selectable_value(
+                    &mut self.sky_mode,
+                    vox_render::SkyMode::Uniform,
+                    tr_key(&self.dict, "Uniform"),
+                );
                 ui.selectable_value(
                     &mut self.sky_mode,
                     vox_render::SkyMode::Atmosphere,
-                    "Atmosphere",
+                    tr_key(&self.dict, "Atmosphere"),
                 );
             });
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.pt_grid, "Grid");
-                ui.checkbox(&mut self.pt_ground, "Ground");
-                ui.checkbox(&mut self.pt_sun, "Shadow");
-                ui.checkbox(&mut self.pt_transparent, "Transparent bg");
-                ui.checkbox(&mut self.pt_edge, "Edges");
-                ui.checkbox(&mut self.pt_translucent, "Translucent shadow");
-                ui.checkbox(&mut self.pt_sparse, "Sparse volume");
-                ui.checkbox(&mut self.oidn_auto, "OIDN auto");
+                ui.checkbox(&mut self.pt_grid, tr_key(&self.dict, "Grid"));
+                ui.checkbox(&mut self.pt_ground, tr_key(&self.dict, "Ground"));
+                ui.checkbox(&mut self.pt_sun, tr_key(&self.dict, "Shadow"));
+                ui.checkbox(
+                    &mut self.pt_transparent,
+                    tr_key(&self.dict, "Transparent bg"),
+                );
+                ui.checkbox(&mut self.pt_edge, tr_key(&self.dict, "Edges"));
+                ui.checkbox(
+                    &mut self.pt_translucent,
+                    tr_key(&self.dict, "Translucent shadow"),
+                );
+                ui.checkbox(&mut self.pt_sparse, tr_key(&self.dict, "Sparse volume"));
+                ui.checkbox(&mut self.oidn_auto, tr_key(&self.dict, "OIDN auto"));
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label("Bounces (-1 = inf):");
+                ui.label(tr_key(&self.dict, "Bounces (-1 = inf):"));
                 ui.add(
                     egui::DragValue::new(&mut self.pt_bounces)
                         .range(0..=64)
@@ -156,30 +189,33 @@ impl VoxIceApp {
                         .range(-1..=64)
                         .prefix("scat"),
                 );
-                ui.label("Projection:");
+                ui.label(tr_key(&self.dict, "Projection:"));
                 ui.selectable_value(
                     &mut self.pt_projection,
                     vox_render::ProjMode::Perspective,
-                    "Persp",
+                    tr_key(&self.dict, "Persp"),
                 );
                 ui.selectable_value(
                     &mut self.pt_projection,
                     vox_render::ProjMode::Stereographic,
-                    "Stereo",
+                    tr_key(&self.dict, "Stereo"),
                 );
                 ui.selectable_value(
                     &mut self.pt_projection,
                     vox_render::ProjMode::Panorama,
-                    "Pano",
+                    tr_key(&self.dict, "Pano"),
                 );
             });
             ui.horizontal_wrapped(|ui| {
                 ui.add(egui::Slider::new(&mut self.pt_expo, 0.05..=4.0).text("Expo"));
                 ui.add(egui::Slider::new(&mut self.pt_vignette, 0.0..=1.0).text("Vignette"));
                 ui.add(egui::Slider::new(&mut self.pt_gamma, 0.1..=4.0).text("Gamma"));
-                ui.checkbox(&mut self.pt_aces, "ACES");
+                ui.checkbox(&mut self.pt_aces, tr_key(&self.dict, "ACES"));
                 if self.render_shape != RenderShape::Cube {
-                    ui.label("(PT ignores render shapes — raycast only)");
+                    ui.label(tr_key(
+                        &self.dict,
+                        "(PT ignores render shapes — raycast only)",
+                    ));
                 }
             });
         }
@@ -323,7 +359,7 @@ impl VoxIceApp {
                 "Raycast/PT previews: use vox-cli render-preview / render-pt for path tracing.",
             );
         } else {
-            ui.label("No model to render.");
+            ui.label(tr_key(&self.dict, "No model to render."));
         }
     }
 }

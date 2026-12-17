@@ -10,48 +10,48 @@ impl VoxIceApp {
         graph: &vox_core::scene::SceneGraph,
     ) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("New Object").clicked() {
+            if ui.button(tr_key(&self.dict, "New Object")).clicked() {
                 self.new_object();
             }
-            if ui.button("Delete").clicked() {
+            if ui.button(tr_key(&self.dict, "Delete")).clicked() {
                 self.world_delete_selected();
             }
-            if ui.button("Move +X").clicked() {
+            if ui.button(tr_key(&self.dict, "Move +X")).clicked() {
                 if let Some(id) = self.selected_node {
                     self.apply_scene_op("Move +X", |g| {
                         vox_core::world::move_transform(g, id, [1, 0, 0])
                     });
                 }
             }
-            if ui.button("Move +Z").clicked() {
+            if ui.button(tr_key(&self.dict, "Move +Z")).clicked() {
                 if let Some(id) = self.selected_node {
                     self.apply_scene_op("Move +Z", |g| {
                         vox_core::world::move_transform(g, id, [0, 0, 1])
                     });
                 }
             }
-            if ui.button("Rotate Z").clicked() {
+            if ui.button(tr_key(&self.dict, "Rotate Z")).clicked() {
                 if let Some(id) = self.selected_node {
                     self.apply_scene_op("Rotate Z", |g| {
                         vox_core::world::rotate_transform(g, id, 2, 1)
                     });
                 }
             }
-            if ui.button("Rotate X").clicked() {
+            if ui.button(tr_key(&self.dict, "Rotate X")).clicked() {
                 if let Some(id) = self.selected_node {
                     self.apply_scene_op("Rotate X", |g| {
                         vox_core::world::rotate_transform(g, id, 0, 1)
                     });
                 }
             }
-            if ui.button("Rotate Y").clicked() {
+            if ui.button(tr_key(&self.dict, "Rotate Y")).clicked() {
                 if let Some(id) = self.selected_node {
                     self.apply_scene_op("Rotate Y", |g| {
                         vox_core::world::rotate_transform(g, id, 1, 1)
                     });
                 }
             }
-            if ui.button("Reset Rotation").clicked() {
+            if ui.button(tr_key(&self.dict, "Reset Rotation")).clicked() {
                 if let Some(id) = self.selected_node {
                     let t = match graph.node(id) {
                         Some(vox_core::scene::Node::Transform { frames, .. }) => {
@@ -71,7 +71,7 @@ impl VoxIceApp {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Duplicate").clicked() {
+            if ui.button(tr_key(&self.dict, "Duplicate")).clicked() {
                 if let Some(tid) = self.selected_node {
                     // Source model id from the shape this transform points to.
                     let src_mid = graph.node(tid).and_then(|n| {
@@ -127,10 +127,10 @@ impl VoxIceApp {
                     }
                 }
             }
-            if ui.button("Hide/Show").clicked() {
+            if ui.button(tr_key(&self.dict, "Hide/Show")).clicked() {
                 self.world_hide_toggle();
             }
-            if ui.button("Ground").clicked() {
+            if ui.button(tr_key(&self.dict, "Ground")).clicked() {
                 if let Some(id) = self.selected_node {
                     let msize = self.selected_model_size(graph, id);
                     self.apply_scene_op("align ground", |g| {
@@ -143,11 +143,11 @@ impl VoxIceApp {
                     });
                 }
             }
-            if ui.button("Wrap Object").clicked() {
+            if ui.button(tr_key(&self.dict, "Wrap Object")).clicked() {
                 self.world_wrap_selected();
             }
             ui.horizontal(|ui| {
-                ui.label("Wrap spacing (0=model size):");
+                ui.label(tr_key(&self.dict, "Wrap spacing (0=model size):"));
                 for axis in 0..3 {
                     ui.add(
                         egui::DragValue::new(&mut self.wrap_space[axis])
@@ -156,7 +156,7 @@ impl VoxIceApp {
                     );
                 }
             });
-            if ui.button("Center XZ").clicked() {
+            if ui.button(tr_key(&self.dict, "Center XZ")).clicked() {
                 if let Some(id) = self.selected_node {
                     let msize = self.selected_model_size(graph, id);
                     self.apply_scene_op("align center", |g| {
@@ -171,7 +171,7 @@ impl VoxIceApp {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("Align axis:");
+            ui.label(tr_key(&self.dict, "Align axis:"));
             if let Some(id) = self.selected_node {
                 let msize = self.selected_model_size(graph, id);
                 for (axis, an) in [(0, "X"), (1, "Y"), (2, "Z")] {
@@ -190,7 +190,7 @@ impl VoxIceApp {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Ref Duplicate").clicked() {
+            if ui.button(tr_key(&self.dict, "Ref Duplicate")).clicked() {
                 if let Some(tid) = self.selected_node {
                     let src_mid = self.selected_model_size(graph, tid);
                     let _ = src_mid;
@@ -219,32 +219,32 @@ impl VoxIceApp {
                     }
                 }
             }
-            if ui.button("Group").clicked() {
+            if ui.button(tr_key(&self.dict, "Group")).clicked() {
                 self.world_group_selected();
             }
-            if ui.button("Ungroup").clicked() {
+            if ui.button(tr_key(&self.dict, "Ungroup")).clicked() {
                 self.world_ungroup_selected();
             }
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Flip Object").clicked() {
+            if ui.button(tr_key(&self.dict, "Flip Object")).clicked() {
                 if let Some(id) = self.selected_node {
                     self.apply_scene_op("Flip Object", |g| {
                         vox_core::world::flip_transform(g, id, 0)
                     });
                 }
             }
-            if ui.button("Flip Y").clicked() {
+            if ui.button(tr_key(&self.dict, "Flip Y")).clicked() {
                 if let Some(id) = self.selected_node {
                     self.apply_scene_op("Flip Y", |g| vox_core::world::flip_transform(g, id, 1));
                 }
             }
-            if ui.button("Flip Z").clicked() {
+            if ui.button(tr_key(&self.dict, "Flip Z")).clicked() {
                 if let Some(id) = self.selected_node {
                     self.apply_scene_op("Flip Z", |g| vox_core::world::flip_transform(g, id, 2));
                 }
             }
-            if ui.button("Copy Transform").clicked() {
+            if ui.button(tr_key(&self.dict, "Copy Transform")).clicked() {
                 if let Some(id) = self.selected_node {
                     if let Some(vox_core::scene::Node::Transform { frames, .. }) = graph.node(id) {
                         if let Some(f) = frames.first() {
@@ -254,35 +254,35 @@ impl VoxIceApp {
                     }
                 }
             }
-            if ui.button("Paste Transform").clicked() {
+            if ui.button(tr_key(&self.dict, "Paste Transform")).clicked() {
                 if let (Some(id), Some((rot, tr))) = (self.selected_node, self.copied_transform) {
                     self.apply_scene_op("Paste Transform", |g| {
                         vox_core::world::set_transform_frame0(g, id, rot, tr)
                     });
                 }
             }
-            if ui.button("Bring First").clicked() {
+            if ui.button(tr_key(&self.dict, "Bring First")).clicked() {
                 if let Some(id) = self.selected_node {
                     self.apply_scene_op("Bring First", |g| {
                         vox_core::world::reorder_object(g, id, true)
                     });
                 }
             }
-            if ui.button("Bring Last").clicked() {
+            if ui.button(tr_key(&self.dict, "Bring Last")).clicked() {
                 if let Some(id) = self.selected_node {
                     self.apply_scene_op("Bring Last", |g| {
                         vox_core::world::reorder_object(g, id, false)
                     });
                 }
             }
-            if ui.button("Bring Forward").clicked() {
+            if ui.button(tr_key(&self.dict, "Bring Forward")).clicked() {
                 if let Some(id) = self.selected_node {
                     self.apply_scene_op("Bring Forward", |g| {
                         vox_core::world::step_object(g, id, true)
                     });
                 }
             }
-            if ui.button("Bring Backward").clicked() {
+            if ui.button(tr_key(&self.dict, "Bring Backward")).clicked() {
                 if let Some(id) = self.selected_node {
                     self.apply_scene_op("Bring Backward", |g| {
                         vox_core::world::step_object(g, id, false)

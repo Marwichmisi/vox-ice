@@ -304,3 +304,72 @@ pub fn ray_for_pointer(b: &ViewBasis, rect: Rect, pointer: Pos2) -> ([f32; 3], [
         (origin, b.forward)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
+mod tests {
+    use super::*;
+
+    fn rect() -> Rect {
+        Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 200.0))
+    }
+
+    fn model() -> vox_core::Model {
+        vox_core::Model::new([10, 10, 10]).unwrap()
+    }
+
+    #[test]
+    fn ortho_rays_are_parallel_perspective_diverge() {
+        let rect = rect();
+        let model = model();
+        let mut cam = OrbitCamera::default();
+        cam.projection = ProjMode::Orthographic;
+        let b = basis(&cam, &model, rect);
+        let (_, d1) = ray_for_pointer(&b, rect, egui::pos2(20.0, 20.0));
+        let (_, d2) = ray_for_pointer(&b, rect, egui::pos2(180.0, 180.0));
+        assert_eq!(d1, d2, "orthographic rays must be parallel");
+        assert_eq!(d1, b.forward);
+        cam.projection = ProjMode::Perspective;
+        let b = basis(&cam, &model, rect);
+        let (_, d1) = ray_for_pointer(&b, rect, egui::pos2(20.0, 20.0));
+        let (_, d2) = ray_for_pointer(&b, rect, egui::pos2(180.0, 180.0));
+        assert_ne!(d1, d2, "perspective rays must diverge");
+        let (_, dc) = ray_for_pointer(&b, rect, rect.center());
+        assert!(
+            (dot(dc, b.forward) - 1.0).abs() < 1e-5,
+            "center ray = forward"
+        );
+    }
+
+    #[test]
+    fn roll_rotates_up_and_fov_widens_rays() {
+        let rect = rect();
+        let model = model();
+        let base = OrbitCamera::default();
+        let b0 = basis(&base, &model, rect);
+        let mut rolled = OrbitCamera::default();
+        rolled.roll_deg = 90.0;
+        let br = basis(&rolled, &model, rect);
+        assert!(
+            dot(br.up, b0.up).abs() < 0.01,
+            "90-degree roll: up perpendicular to original up"
+        );
+        assert!(
+            dot(br.up, b0.right).abs() > 0.99,
+            "rolled up aligns with right"
+        );
+        // Wider FOV -> corner ray more off-axis.
+        let mut narrow = OrbitCamera::default();
+        narrow.fov_deg = 30.0;
+        let mut wide = OrbitCamera::default();
+        wide.fov_deg = 90.0;
+        let bn = basis(&narrow, &model, rect);
+        let bw = basis(&wide, &model, rect);
+        let (_, dn) = ray_for_pointer(&bn, rect, egui::pos2(199.0, 199.0));
+        let (_, dw) = ray_for_pointer(&bw, rect, egui::pos2(199.0, 199.0));
+        assert!(
+            dot(dw, bw.forward) < dot(dn, bn.forward),
+            "wide FOV bends corner ray more"
+        );
+    }
+}

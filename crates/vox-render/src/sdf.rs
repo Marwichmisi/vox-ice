@@ -241,4 +241,22 @@ mod tests {
                 > 10
         );
     }
+
+    #[test]
+    fn clay_shape_renders_voxel() {
+        let mut m = Model::new([4, 4, 4]).unwrap();
+        m.set(2, 2, 2, 5).unwrap();
+        let mut p = Palette::default();
+        p.set(5, Rgba::new(220, 80, 40, 255));
+        let cam = frame_camera(&m, 45.0, 35.0, 50.0);
+        let f = render_sdf(&m, &p, &cam, 32, 32, &RenderOpts::default(), SdfShape::Clay);
+        assert!(
+            f.rgba
+                .chunks(4)
+                .filter(|px| *px != [24, 26, 32, 255])
+                .count()
+                > 10,
+            "clay should render the voxel"
+        );
+    }
 }

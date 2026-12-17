@@ -6,23 +6,23 @@ impl VoxIceApp {
     pub(super) fn side_panel_bottom(&mut self, ui: &mut egui::Ui) {
         self.palette_panel(ui);
         ui.separator();
-        ui.heading(self.tr("Camera"));
+        ui.heading(tr_key(&self.dict, "Camera"));
         ui.horizontal_wrapped(|ui| {
-            ui.label("Projection:");
+            ui.label(tr_key(&self.dict, "Projection:"));
             ui.selectable_value(
                 &mut self.camera.projection,
                 crate::camera::ProjMode::Perspective,
-                "Perspective",
+                tr_key(&self.dict, "Perspective"),
             );
             ui.selectable_value(
                 &mut self.camera.projection,
                 crate::camera::ProjMode::Orthographic,
-                "Ortho",
+                tr_key(&self.dict, "Ortho"),
             );
             ui.selectable_value(
                 &mut self.camera.projection,
                 crate::camera::ProjMode::Iso,
-                "Iso",
+                tr_key(&self.dict, "Iso"),
             );
         });
         ui.add(egui::Slider::new(&mut self.camera.azimuth_deg, -180.0..=180.0).text("Yaw (dH)"));
@@ -30,8 +30,11 @@ impl VoxIceApp {
         ui.add(egui::Slider::new(&mut self.camera.zoom, 0.15..=8.0).text("Zoom"));
         ui.add(egui::Slider::new(&mut self.camera.fov_deg, 30.0..=90.0).text("FOV"));
         ui.add(egui::Slider::new(&mut self.camera.roll_deg, -180.0..=180.0).text("Roll"));
+        ui.add(egui::Slider::new(&mut self.prefs.cam_pan_speed, 0.1..=4.0).text("Pan speed"));
+        ui.add(egui::Slider::new(&mut self.prefs.cam_rotate_speed, 0.1..=4.0).text("Rotate speed"));
+        ui.add(egui::Slider::new(&mut self.prefs.cam_zoom_speed, 0.1..=4.0).text("Zoom speed"));
         ui.horizontal(|ui| {
-            ui.label("Centre:");
+            ui.label(tr_key(&self.dict, "Centre:"));
             for axis in 0..3 {
                 ui.add(
                     egui::DragValue::new(&mut self.camera.target_offset[axis])
@@ -41,23 +44,23 @@ impl VoxIceApp {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Iso").clicked() {
+            if ui.button(tr_key(&self.dict, "Iso")).clicked() {
                 self.camera.azimuth_deg = 45.0;
                 self.camera.elevation_deg = 35.264;
             }
-            if ui.button("Front").clicked() {
+            if ui.button(tr_key(&self.dict, "Front")).clicked() {
                 self.camera.azimuth_deg = -90.0;
                 self.camera.elevation_deg = 0.0;
             }
-            if ui.button("Top").clicked() {
+            if ui.button(tr_key(&self.dict, "Top")).clicked() {
                 self.camera.azimuth_deg = 45.0;
                 self.camera.elevation_deg = 85.0;
             }
-            if ui.button("Right").clicked() {
+            if ui.button(tr_key(&self.dict, "Right")).clicked() {
                 self.camera.azimuth_deg = 0.0;
                 self.camera.elevation_deg = 0.0;
             }
-            if ui.button("Focus [5]").clicked() {
+            if ui.button(tr_key(&self.dict, "Focus [5]")).clicked() {
                 self.camera.target_offset = [0.0; 3];
                 self.camera.zoom = 1.0;
             }
@@ -68,13 +71,13 @@ impl VoxIceApp {
             }
         });
         ui.horizontal(|ui| {
-            if ui.button("Save Slot [7]").clicked() {
+            if ui.button(tr_key(&self.dict, "Save Slot [7]")).clicked() {
                 self.cam_slots[self.cam_slot] = Some(self.camera);
                 self.prefs.cam_slots = self.cam_slots;
                 let _ = prefs::save(&self.prefs);
                 self.status = format!("camera saved to slot {}", self.cam_slot);
             }
-            if ui.button("Load Slot [8]").clicked() {
+            if ui.button(tr_key(&self.dict, "Load Slot [8]")).clicked() {
                 if let Some(cam) = self.cam_slots[self.cam_slot] {
                     self.camera = cam;
                     self.status = format!("camera loaded from slot {}", self.cam_slot);
@@ -83,10 +86,21 @@ impl VoxIceApp {
         });
         ui.separator();
         ui.separator();
-        ui.heading(self.tr("Preferences"));
+        ui.heading(tr_key(&self.dict, "Preferences"));
         ui.add(egui::Slider::new(&mut self.prefs.mesh_scale, 0.01..=1.0).text("Mesh export scale"));
-        ui.checkbox(&mut self.prefs.merge_faces, "Merge faces (obj/ply)");
-        ui.checkbox(&mut self.prefs.io_cw, "Mesh export CW winding (io cw)");
+        ui.checkbox(
+            &mut self.prefs.merge_faces,
+            tr_key(&self.dict, "Merge faces (obj/ply)"),
+        );
+        ui.checkbox(
+            &mut self.prefs.io_cw,
+            tr_key(&self.dict, "Mesh export CW winding (io cw)"),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut self.prefs.io_axis)
+                .desired_width(90.0)
+                .hint_text("io axis (XZ-Y)"),
+        );
         ui.add(
             egui::TextEdit::singleline(&mut self.prefs.workspace_dir)
                 .desired_width(180.0)
@@ -115,11 +129,11 @@ impl VoxIceApp {
                 .hint_text("dict.txt path"),
         );
         ui.label(format!("i18n entries: {}", self.dict.len()));
-        if ui.button("Reload Dictionary").clicked() {
+        if ui.button(tr_key(&self.dict, "Reload Dictionary")).clicked() {
             self.dict = prefs::load_dict(&self.prefs.dict_path.clone());
             self.status = format!("dictionary reloaded ({} entries)", self.dict.len());
         }
-        ui.label("Hotkeys (click, then press a key):");
+        ui.label(tr_key(&self.dict, "Hotkeys (click, then press a key):"));
         for (action, label, default) in [
             ("attach", "Attach", "T"),
             ("erase", "Erase", "R"),
@@ -147,7 +161,7 @@ impl VoxIceApp {
                 self.remap_target = Some(action.to_string());
             }
         }
-        if ui.button("Save Preferences").clicked() {
+        if ui.button(tr_key(&self.dict, "Save Preferences")).clicked() {
             match prefs::save(&self.prefs) {
                 Ok(()) => {
                     self.status = format!("preferences saved to {}", prefs::config_path().display())
@@ -155,7 +169,13 @@ impl VoxIceApp {
                 Err(e) => self.status = format!("preferences save failed: {e}"),
             }
         }
-        ui.label("Camera: right-drag orbit · wheel zoom · WASDQE pan");
-        ui.label("1/2 prev/next color · Ctrl+Z/Y undo/redo · Ctrl+S save · F2 mode");
+        ui.label(tr_key(
+            &self.dict,
+            "Camera: right-drag orbit · wheel zoom · WASDQE pan",
+        ));
+        ui.label(tr_key(
+            &self.dict,
+            "1/2 prev/next color · Ctrl+Z/Y undo/redo · Ctrl+S save · F2 mode",
+        ));
     }
 }

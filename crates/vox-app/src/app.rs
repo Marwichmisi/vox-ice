@@ -386,14 +386,6 @@ impl Default for VoxIceApp {
 }
 
 impl VoxIceApp {
-    fn tr(&self, key: &str) -> String {
-        self.dict
-            .get(key)
-            .cloned()
-            .unwrap_or_else(|| key.to_string())
-    }
-
-    /// Load a pattern file (vox/obj/png/jpg) as a new pattern model.
     fn load_icons(&mut self, ctx: &egui::Context) {
         if self.icon_texs.is_some() {
             return;
@@ -436,4 +428,11 @@ impl VoxIceApp {
             .and_then(|n| key_from_name(n))
             .unwrap_or(default)
     }
+}
+
+/// Dictionary lookup with identity fallback (free function so
+/// call sites can borrow `self.dict` disjointly from other fields,
+/// e.g. inside `ui.checkbox(&mut self.flag, ...)`).
+pub(super) fn tr_key(dict: &std::collections::HashMap<String, String>, key: &str) -> String {
+    dict.get(key).cloned().unwrap_or_else(|| key.to_string())
 }

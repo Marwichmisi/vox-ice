@@ -5,7 +5,7 @@ use super::*;
 
 impl VoxIceApp {
     pub(super) fn palette_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading(self.tr("Palette"));
+        ui.heading(tr_key(&self.dict, "Palette"));
         egui::Grid::new("palette_grid")
             .spacing([2.0, 2.0])
             .show(ui, |ui| {
@@ -69,7 +69,7 @@ impl VoxIceApp {
             });
         ui.label(format!("selected index {}", self.selected));
         ui.horizontal(|ui| {
-            ui.label("Picker:");
+            ui.label(tr_key(&self.dict, "Picker:"));
             let mut rgb = [
                 self.picker_color.r(),
                 self.picker_color.g(),
@@ -79,7 +79,7 @@ impl VoxIceApp {
                 self.picker_color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
                 self.commit_picker();
             }
-            if ui.button("Pick Screen").clicked() {
+            if ui.button(tr_key(&self.dict, "Pick Screen")).clicked() {
                 let ctx = ui.ctx().clone();
                 self.arm_screen_pick(&ctx);
             }
@@ -138,7 +138,7 @@ impl VoxIceApp {
                     self.apply_palette_entries(entries, &format!("Palette {i}"));
                 }
             }
-            if ui.button("Sort Hue").clicked() {
+            if ui.button(tr_key(&self.dict, "Sort Hue")).clicked() {
                 let mut entries: Vec<[u8; 4]> = self
                     .doc
                     .palette
@@ -176,7 +176,7 @@ impl VoxIceApp {
                 full.extend(entries);
                 self.apply_palette_entries(full, "Palette sort by hue");
             }
-            if ui.button("Mask Unused").clicked() {
+            if ui.button(tr_key(&self.dict, "Mask Unused")).clicked() {
                 let mut used = [false; 256];
                 for m in &self.doc.models {
                     for v in m.voxels() {
@@ -199,7 +199,7 @@ impl VoxIceApp {
                     .collect();
                 self.apply_palette_entries(entries, "Mask unused colors");
             }
-            if ui.button("Random").clicked() {
+            if ui.button(tr_key(&self.dict, "Random")).clicked() {
                 let mut state = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_nanos() as u64)
@@ -219,7 +219,7 @@ impl VoxIceApp {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Gradient").clicked() {
+            if ui.button(tr_key(&self.dict, "Gradient")).clicked() {
                 if self.palette_range.map(|(a, b)| a != b).unwrap_or(false) {
                     self.gradient_over_range();
                 } else {
@@ -246,8 +246,11 @@ impl VoxIceApp {
                     self.apply_palette_entries(entries, "Gradient");
                 }
             }
-            ui.label("Ctrl swap · Ctrl+Alt gradient · Alt screen pick");
-            if ui.button("Select by Color").clicked() {
+            ui.label(tr_key(
+                &self.dict,
+                "Ctrl swap · Ctrl+Alt gradient · Alt screen pick",
+            ));
+            if ui.button(tr_key(&self.dict, "Select by Color")).clicked() {
                 let midx = self.selection_model;
                 if let Some(m) = self.doc.models.get(midx) {
                     self.selection = m
@@ -269,7 +272,7 @@ impl VoxIceApp {
                     .desired_width(150.0)
                     .hint_text("palette.png/.act/.vox"),
             );
-            if ui.button("Load Palette").clicked() {
+            if ui.button(tr_key(&self.dict, "Load Palette")).clicked() {
                 let p = std::path::PathBuf::from(&self.palette_path);
                 match std::fs::read(&p) {
                     Ok(bytes) => {
@@ -295,7 +298,7 @@ impl VoxIceApp {
                     Err(e) => self.status = format!("palette load failed: {e}"),
                 }
             }
-            if ui.button("Save Palette").clicked() {
+            if ui.button(tr_key(&self.dict, "Save Palette")).clicked() {
                 let p = std::path::PathBuf::from(&self.palette_path);
                 let bytes: Option<Vec<u8>> = match p.extension().and_then(|e| e.to_str()) {
                     Some("act") => {
@@ -341,7 +344,7 @@ impl VoxIceApp {
                         }
                     }
                 }
-                if ui.button("Clear All Notes").clicked() {
+                if ui.button(tr_key(&self.dict, "Clear All Notes")).clicked() {
                     let mut cleared = true;
                     for i in 0..32 {
                         let cmd = Command::SetNote {
@@ -362,9 +365,9 @@ impl VoxIceApp {
                 }
             });
         ui.separator();
-        ui.heading(self.tr("Material"));
+        ui.heading(tr_key(&self.dict, "Material"));
         ui.horizontal(|ui| {
-            ui.label("Type:");
+            ui.label(tr_key(&self.dict, "Type:"));
             for (label, val) in [
                 ("Diffuse", ""),
                 ("Metal", "_metal"),
@@ -383,17 +386,17 @@ impl VoxIceApp {
         if self.mat_type == "_media" {
             ui.add(egui::Slider::new(&mut self.density_v, 0.0..=1.0).text("Media density"));
         }
-        if ui.button("Apply Material").clicked() {
+        if ui.button(tr_key(&self.dict, "Apply Material")).clicked() {
             self.commit_material();
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Copy Material").clicked() {
+            if ui.button(tr_key(&self.dict, "Copy Material")).clicked() {
                 self.material_copy();
             }
-            if ui.button("Paste Material").clicked() {
+            if ui.button(tr_key(&self.dict, "Paste Material")).clicked() {
                 self.material_paste();
             }
-            if ui.button("Reset Material").clicked() {
+            if ui.button(tr_key(&self.dict, "Reset Material")).clicked() {
                 self.material_reset();
             }
         });

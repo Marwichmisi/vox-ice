@@ -31,6 +31,7 @@ impl VoxIceApp {
                         scale: self.prefs.mesh_scale,
                         merge_faces: self.prefs.merge_faces,
                         cw: self.prefs.io_cw,
+                        axis: vox_formats::mesh::AxisMap::parse(&self.prefs.io_axis),
                         ..Default::default()
                     },
                 );
@@ -55,6 +56,7 @@ impl VoxIceApp {
                         scale: self.prefs.mesh_scale,
                         merge_faces: self.prefs.merge_faces,
                         cw: self.prefs.io_cw,
+                        axis: vox_formats::mesh::AxisMap::parse(&self.prefs.io_axis),
                         ..Default::default()
                     },
                 );
@@ -69,6 +71,7 @@ impl VoxIceApp {
                         scale: self.prefs.mesh_scale,
                         merge_faces: self.prefs.merge_faces,
                         cw: self.prefs.io_cw,
+                        axis: vox_formats::mesh::AxisMap::parse(&self.prefs.io_axis),
                         ..Default::default()
                     },
                 );

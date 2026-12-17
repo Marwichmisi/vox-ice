@@ -30,9 +30,74 @@ pub struct Prefs {
     /// Mesh export winding inversion (`io_*` cw option).
     #[serde(default)]
     pub io_cw: bool,
+    /// Mesh export axis map for OBJ/PLY (reference `io_obj`/`io_ply`
+    /// axis keys; shipped default `XZ-Y`).
+    #[serde(default = "default_io_axis")]
+    pub io_axis: String,
+    /// Camera control speeds (reference camera panel): pan /
+    /// rotate / zoom multipliers, default 1.0.
+    #[serde(default = "default_one")]
+    pub cam_pan_speed: f32,
+    #[serde(default = "default_one")]
+    pub cam_rotate_speed: f32,
+    #[serde(default = "default_one")]
+    pub cam_zoom_speed: f32,
     /// Persisted camera slots 0-9 (saved with slot 7 key / prefs save).
-    #[serde(default)]
+    /// Serialized as a map of occupied indices (TOML has no null).
+    #[serde(
+        default = "default_cam_slots",
+        serialize_with = "serialize_cam_slots",
+        deserialize_with = "deserialize_cam_slots"
+    )]
     pub cam_slots: [Option<crate::camera::OrbitCamera>; 10],
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+
+fn default_cam_slots() -> [Option<crate::camera::OrbitCamera>; 10] {
+    [None; 10]
+}
+
+fn serialize_cam_slots<S>(
+    slots: &[Option<crate::camera::OrbitCamera>; 10],
+    ser: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    use serde::ser::SerializeMap;
+    let count = slots.iter().filter(|s| s.is_some()).count();
+    let mut map = ser.serialize_map(Some(count))?;
+    for (i, slot) in slots.iter().enumerate() {
+        if let Some(cam) = slot {
+            map.serialize_entry(&i.to_string(), cam)?;
+        }
+    }
+    map.end()
+}
+
+fn deserialize_cam_slots<'de, D>(
+    de: D,
+) -> Result<[Option<crate::camera::OrbitCamera>; 10], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let map = std::collections::HashMap::<String, crate::camera::OrbitCamera>::deserialize(de)?;
+    let mut out = [None; 10];
+    for (k, v) in map {
+        if let Ok(i) = k.parse::<usize>() {
+            if i < 10 {
+                out[i] = Some(v);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn default_io_axis() -> String {
+    "XZ-Y".into()
 }
 
 fn default_workspace_dir() -> String {
@@ -52,6 +117,10 @@ impl Default for Prefs {
             render_buffer: 2048,
             workspace_dir: default_workspace_dir(),
             io_cw: false,
+            io_axis: default_io_axis(),
+            cam_pan_speed: 1.0,
+            cam_rotate_speed: 1.0,
+            cam_zoom_speed: 1.0,
             cam_slots: [None; 10],
         }
     }
@@ -122,4 +191,28 @@ pub fn load_dict(path: &str) -> std::collections::HashMap<String, String> {
         }
     }
     map
+}
+
+#[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefs_roundtrip_preserves_fields_and_slots() {
+        let mut p = Prefs::default();
+        p.workspace_dir = "custom/ws".into();
+        p.io_axis = "XYZ".into();
+        p.io_cw = true;
+        p.merge_faces = false;
+        p.cam_slots[3] = Some(crate::camera::OrbitCamera::default());
+        let text = toml::to_string(&p).unwrap();
+        let back: Prefs = toml::from_str(&text).unwrap();
+        assert_eq!(back.workspace_dir, "custom/ws");
+        assert_eq!(back.io_axis, "XYZ");
+        assert!(back.io_cw);
+        assert!(!back.merge_faces);
+        assert!(back.cam_slots[3].is_some());
+        assert!(back.cam_slots[0].is_none());
+    }
 }

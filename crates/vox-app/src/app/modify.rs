@@ -7,43 +7,43 @@ impl VoxIceApp {
     pub(super) fn modify_panel(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Full").clicked() {
+            if ui.button(tr_key(&self.dict, "Full")).clicked() {
                 self.exec_console("full");
             }
-            if ui.button("Fill").clicked() {
+            if ui.button(tr_key(&self.dict, "Fill")).clicked() {
                 self.exec_console("fill");
             }
-            if ui.button("Zero").clicked() {
+            if ui.button(tr_key(&self.dict, "Zero")).clicked() {
                 self.exec_console("zero");
             }
-            if ui.button("Fit").clicked() {
+            if ui.button(tr_key(&self.dict, "Fit")).clicked() {
                 self.exec_console("fit");
             }
         });
-        ui.heading(self.tr("Transform"));
+        ui.heading(tr_key(&self.dict, "Transform"));
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Flip X").clicked() {
+            if ui.button(tr_key(&self.dict, "Flip X")).clicked() {
                 self.apply_transform("Flip X", |m| vox_core::transform::flip(m, 0));
             }
-            if ui.button("Flip Z").clicked() {
+            if ui.button(tr_key(&self.dict, "Flip Z")).clicked() {
                 self.apply_transform("Flip Z", |m| vox_core::transform::flip(m, 2));
             }
-            if ui.button("Rot90 Z").clicked() {
+            if ui.button(tr_key(&self.dict, "Rot90 Z")).clicked() {
                 self.apply_transform("Rot90 Z", |m| vox_core::transform::rot90(m, 2, 1));
             }
-            if ui.button("Scale2x").clicked() {
+            if ui.button(tr_key(&self.dict, "Scale2x")).clicked() {
                 self.apply_transform("Scale2x", vox_core::transform::scale2x);
             }
-            if ui.button("Half").clicked() {
+            if ui.button(tr_key(&self.dict, "Half")).clicked() {
                 self.apply_transform("Half", vox_core::transform::scale_half);
             }
-            if ui.button("Dilate").clicked() {
+            if ui.button(tr_key(&self.dict, "Dilate")).clicked() {
                 self.apply_transform("Dilate", vox_core::transform::dilate);
             }
-            if ui.button("Erode").clicked() {
+            if ui.button(tr_key(&self.dict, "Erode")).clicked() {
                 self.apply_transform("Erode", vox_core::transform::erode);
             }
-            if ui.button("Hull").clicked() {
+            if ui.button(tr_key(&self.dict, "Hull")).clicked() {
                 self.apply_transform("Hull", vox_core::transform::hull);
             }
         });
@@ -89,13 +89,13 @@ impl VoxIceApp {
                     .range(1..=256)
                     .prefix("SZ"),
             );
-            if ui.button("Set Size").clicked() {
+            if ui.button(tr_key(&self.dict, "Set Size")).clicked() {
                 self.exec_console(&format!(
                     "size {} {} {}",
                     self.size_buf[0], self.size_buf[1], self.size_buf[2]
                 ));
             }
-            if ui.button("Shrink to content").clicked() {
+            if ui.button(tr_key(&self.dict, "Shrink to content")).clicked() {
                 self.exec_console("shrink");
             }
         });
@@ -151,14 +151,14 @@ impl VoxIceApp {
             prim(ui, self, "Pyramid", "pyra");
             prim(ui, self, "Cone", "cone");
             prim(ui, self, "Noise", "noise");
-            if ui.button("Rev").clicked() {
+            if ui.button(tr_key(&self.dict, "Rev")).clicked() {
                 let idx = self.selected;
                 let midx2 = self.selection_model;
                 self.apply_transform_on(midx2, "reverse empty", |m| {
                     vox_core::transform::reverse_empty(m, idx)
                 });
             }
-            if ui.button("Fractal").clicked() {
+            if ui.button(tr_key(&self.dict, "Fractal")).clicked() {
                 let midx2 = self.selection_model;
                 let pat = self.doc.models.get(self.pattern_model).cloned();
                 if let (Some(p), Some(m)) = (pat, self.doc.models.get(midx2).cloned()) {
@@ -166,7 +166,7 @@ impl VoxIceApp {
                     self.apply_edit(midx2, edits);
                 }
             }
-            if ui.button("Mask").clicked() {
+            if ui.button(tr_key(&self.dict, "Mask")).clicked() {
                 let midx2 = self.selection_model;
                 if let (Some(p), Some(m)) = (
                     self.doc.models.get(self.pattern_model).cloned(),
@@ -176,7 +176,7 @@ impl VoxIceApp {
                     self.apply_edit(midx2, edits);
                 }
             }
-            if ui.button("Tex").clicked() {
+            if ui.button(tr_key(&self.dict, "Tex")).clicked() {
                 let midx2 = self.selection_model;
                 if let (Some(p), Some(m)) = (
                     self.doc.models.get(self.pattern_model).cloned(),
@@ -186,7 +186,7 @@ impl VoxIceApp {
                     self.apply_edit(midx2, edits);
                 }
             }
-            if ui.button("Maze").clicked() {
+            if ui.button(tr_key(&self.dict, "Maze")).clicked() {
                 let idx = self.selected;
                 let midx2 = self.selection_model;
                 self.apply_transform_on(midx2, "maze", |m| {
@@ -216,9 +216,9 @@ impl VoxIceApp {
             });
         }
         ui.separator();
-        ui.heading(self.tr("Voxel Shader (XS)"));
+        ui.heading(tr_key(&self.dict, "Voxel Shader (XS)"));
         ui.add(egui::TextEdit::singleline(&mut self.xs_path).desired_width(200.0));
-        if ui.button("Execute Shader").clicked() {
+        if ui.button(tr_key(&self.dict, "Execute Shader")).clicked() {
             self.execute_xs();
         }
         ui.separator();

@@ -91,3 +91,65 @@ fn ply_header_and_counts() {
     assert!(ply.contains("element face 6"));
     assert!(ply.contains("255 0 0"));
 }
+
+#[test]
+fn axis_map_parse_and_export_equivalence() {
+    assert_eq!(AxisMap::parse("XZ-Y"), Some(AxisMap::xz_y()));
+    assert_eq!(AxisMap::parse("xyz"), Some(AxisMap::xyz()));
+    assert_eq!(
+        AxisMap::parse("-ZXY"),
+        Some(AxisMap {
+            perm: [2, 0, 1],
+            sign: [-1, 1, 1]
+        })
+    );
+    assert_eq!(AxisMap::parse("XY"), None);
+    assert_eq!(AxisMap::parse("XXY"), None);
+    assert_eq!(AxisMap::parse("ABC"), None);
+    assert_eq!(AxisMap::parse(""), None);
+    assert!(!AxisMap::xz_y().is_improper());
+    assert!(!AxisMap::xyz().is_improper());
+    assert!(AxisMap::parse("X-YZ").unwrap().is_improper());
+    // Explicit axis == legacy y_up switch, byte-identical OBJ
+    // (merge off: merged emission order comes from a HashMap and
+    // is intentionally not byte-stable between calls).
+    let doc = tiny_doc();
+    let (o1, _) = export_obj(
+        &doc,
+        "t",
+        &MeshOptions {
+            y_up: false,
+            axis: Some(AxisMap::xyz()),
+            merge_faces: false,
+            ..Default::default()
+        },
+    );
+    let (o2, _) = export_obj(
+        &doc,
+        "t",
+        &MeshOptions {
+            y_up: false,
+            merge_faces: false,
+            ..Default::default()
+        },
+    );
+    assert_eq!(o1, o2);
+    let (o3, _) = export_obj(
+        &doc,
+        "t",
+        &MeshOptions {
+            axis: Some(AxisMap::xz_y()),
+            merge_faces: false,
+            ..Default::default()
+        },
+    );
+    let (o4, _) = export_obj(
+        &doc,
+        "t",
+        &MeshOptions {
+            merge_faces: false,
+            ..Default::default()
+        },
+    );
+    assert_eq!(o3, o4);
+}

@@ -106,3 +106,53 @@ fn primitives_maze_noise_mask() {
     let texed = tex_with_pattern(&m, &pat);
     assert!(texed.iter().all(|e| e.index == 8));
 }
+
+#[test]
+fn square_outline_perimeter() {
+    let e = square_outline_edits([1, 1, 1], [3, 3, 5], 9, [6, 6, 6]);
+    assert_eq!(e.len(), 8, "3x3 perimeter");
+    assert!(e.iter().all(|v| v.z == 1 && v.index == 9));
+    let one = square_outline_edits([2, 2, 2], [2, 2, 2], 9, [6, 6, 6]);
+    assert_eq!(one.len(), 1);
+}
+
+#[test]
+fn flood_region_ex_color_geo_and_neighbours() {
+    let mut m = crate::Model::new([4, 4, 2]).unwrap();
+    m.set(1, 1, 0, 7).unwrap();
+    m.set(2, 1, 0, 7).unwrap();
+    m.set(2, 2, 0, 8).unwrap();
+    assert_eq!(
+        flood_region_ex(&m, [1, 1, 0], true, false, false).len(),
+        2,
+        "same color"
+    );
+    assert_eq!(
+        flood_region_ex(&m, [1, 1, 0], true, true, false).len(),
+        3,
+        "geo crosses colors"
+    );
+    let mut d = crate::Model::new([3, 3, 1]).unwrap();
+    d.set(0, 0, 0, 5).unwrap();
+    d.set(1, 1, 0, 5).unwrap();
+    assert_eq!(
+        flood_region_ex(&d, [0, 0, 0], true, false, false).len(),
+        1,
+        "diagonal needs 26-neighbour"
+    );
+    assert_eq!(flood_region_ex(&d, [0, 0, 0], true, false, true).len(), 2);
+}
+
+#[test]
+fn fractal_is_deterministic_and_nonempty() {
+    let mut pat = crate::Model::new([2, 2, 1]).unwrap();
+    pat.set(0, 0, 0, 8).unwrap();
+    pat.set(1, 1, 0, 9).unwrap();
+    let a = fractal_edits(&pat, [16, 16, 4]);
+    let b = fractal_edits(&pat, [16, 16, 4]);
+    assert_eq!(a, b);
+    assert!(!a.is_empty());
+    assert!(a
+        .iter()
+        .all(|e| (e.x as u32) < 16 && (e.y as u32) < 16 && (e.z as u32) < 4));
+}

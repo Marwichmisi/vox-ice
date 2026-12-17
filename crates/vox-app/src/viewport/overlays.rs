@@ -18,7 +18,8 @@ pub(super) fn draw_overlays(
         painter.add(egui::Shape::line_segment([a, c], Stroke::new(1.0, col)));
     };
     if popts.grid {
-        let col = Color32::from_rgba_unmultiplied(130, 118, 100, 110);
+        let gc = popts.grid_color;
+        let col = Color32::from_rgba_unmultiplied(gc[0], gc[1], gc[2], gc[3]);
         let step_x = (model_size[0] / 16).max(1);
         let step_y = (model_size[1] / 16).max(1);
         let mut x = 0;
@@ -41,7 +42,8 @@ pub(super) fn draw_overlays(
         }
     }
     if popts.frame {
-        let col = Color32::from_rgba_unmultiplied(196, 90, 46, 200);
+        let fc = popts.frame_color;
+        let col = Color32::from_rgba_unmultiplied(fc[0], fc[1], fc[2], fc[3]);
         let (sx, sy, sz) = (
             model_size[0] as f32,
             model_size[1] as f32,

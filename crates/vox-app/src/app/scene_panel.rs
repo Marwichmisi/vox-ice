@@ -4,22 +4,22 @@ use super::*;
 
 impl VoxIceApp {
     pub(super) fn side_panel_scene(&mut self, ui: &mut egui::Ui) {
-        ui.heading(self.tr("Scene"));
+        ui.heading(tr_key(&self.dict, "Scene"));
         match vox_core::scene::parse_scene(&self.doc.raw_chunks) {
             Ok(graph) => {
                 if let Some(gid) = self.entered_group {
                     ui.horizontal(|ui| {
                         ui.label(format!("Level: group {gid}"));
-                        if ui.button("Leave").clicked() {
+                        if ui.button(tr_key(&self.dict, "Leave")).clicked() {
                             self.olevel_leave();
                         }
                     });
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Expand All").clicked() {
+                    if ui.button(tr_key(&self.dict, "Expand All")).clicked() {
                         self.collapsed_groups.clear();
                     }
-                    if ui.button("Collapse All").clicked() {
+                    if ui.button(tr_key(&self.dict, "Collapse All")).clicked() {
                         self.collapsed_groups = graph
                             .nodes
                             .iter()
@@ -177,7 +177,7 @@ impl VoxIceApp {
                         self.synced_node = Some(id);
                     }
                     ui.horizontal(|ui| {
-                        ui.label("Pos:");
+                        ui.label(tr_key(&self.dict, "Pos:"));
                         let mut changed = false;
                         for (axis, name) in [(0, "X"), (1, "Y"), (2, "Z")] {
                             let resp = ui.add(
@@ -205,13 +205,13 @@ impl VoxIceApp {
                         }
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Name:");
+                        ui.label(tr_key(&self.dict, "Name:"));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.node_name_buf)
                                 .desired_width(110.0)
                                 .hint_text("node name"),
                         );
-                        if ui.button("Rename").clicked() {
+                        if ui.button(tr_key(&self.dict, "Rename")).clicked() {
                             let name = self.node_name_buf.clone();
                             self.apply_scene_op("rename node", |g| {
                                 vox_core::world::rename_node(g, id, &name)
@@ -220,7 +220,7 @@ impl VoxIceApp {
                     });
                 }
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Boolean (A x B):");
+                    ui.label(tr_key(&self.dict, "Boolean (A x B):"));
                     for (label, op) in [
                         ("Union", vox_core::world::BoolOp::Union),
                         ("Intersect", vox_core::world::BoolOp::Intersect),

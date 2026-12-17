@@ -10,7 +10,10 @@ use vox_core::{Model, Palette};
 
 use crate::camera::{basis, dot, norm, project, scene_basis, sub, OrbitCamera, ViewBasis};
 
+mod opts;
 mod overlays;
+
+pub use opts::PaintOpts;
 
 use overlays::draw_overlays;
 
@@ -32,52 +35,6 @@ fn neighbor(model: &Model, x: i32, y: i32, z: i32) -> u8 {
 }
 
 type Face = (f32, [Pos2; 4], Color32);
-
-/// Display toggles (editor Display panel parity).
-#[derive(Clone, Debug)]
-pub struct PaintOpts {
-    pub edges: bool,
-    pub wireframe: bool,
-    pub constant_shading: bool,
-    pub grid: bool,
-    pub frame: bool,
-    pub axes: bool,
-    /// Paint non-selected scene objects behind the active model.
-    pub bg_objects: bool,
-    /// Faces facing away from the key light are shadowed by
-    /// neighbouring voxels (simple occlusion, editor preview).
-    pub shadow: bool,
-    /// Per-face ambient occlusion from same-face neighbours.
-    pub ao: bool,
-    /// Distance fade toward the background at the viewport edge.
-    pub fade: bool,
-    /// World-unit rulers along the viewport bottom/left edges.
-    pub ruler: bool,
-    /// Model index treated as the active (foreground) model.
-    pub active_model: usize,
-    /// Current voxel selection, highlighted on the active model.
-    pub selection: Option<std::collections::HashSet<(u8, u8, u8)>>,
-}
-
-impl Default for PaintOpts {
-    fn default() -> Self {
-        Self {
-            edges: true,
-            wireframe: false,
-            constant_shading: false,
-            grid: true,
-            frame: false,
-            axes: true,
-            bg_objects: true,
-            shadow: false,
-            ao: false,
-            fade: false,
-            ruler: true,
-            active_model: 0,
-            selection: None,
-        }
-    }
-}
 
 /// Per-shape paint context (rotation, translation, display options).
 struct FaceCtx<'a> {
@@ -256,11 +213,14 @@ fn draw_faces(ui: &egui::Ui, rect: Rect, mut faces: Vec<Face>, popts: &PaintOpts
                 Stroke::new(1.0, color),
             ));
         } else if popts.edges {
-            let dark = Color32::from_rgb(
-                (color.r() as u32 * 2 / 5) as u8,
-                (color.g() as u32 * 2 / 5) as u8,
-                (color.b() as u32 * 2 / 5) as u8,
-            );
+            let dark = match popts.edge_color {
+                Some(c) => Color32::from_rgb(c[0], c[1], c[2]),
+                None => Color32::from_rgb(
+                    (color.r() as u32 * 2 / 5) as u8,
+                    (color.g() as u32 * 2 / 5) as u8,
+                    (color.b() as u32 * 2 / 5) as u8,
+                ),
+            };
             painter.add(egui::Shape::convex_polygon(
                 pts.to_vec(),
                 color,

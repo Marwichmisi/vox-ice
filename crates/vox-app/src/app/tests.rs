@@ -332,3 +332,121 @@ fn screen_pixel_sampling_scales_and_clamps() {
         Some(egui::Color32::from_rgb(100, 110, 120))
     );
 }
+
+#[test]
+fn material_commit_copy_paste_reset() {
+    let mut app = VoxIceApp::default();
+    app.selected = 2;
+    app.mat_type = "_metal".into();
+    app.rough_v = 0.42;
+    app.metal_v = 0.9;
+    app.commit_material();
+    let m = &app.doc.materials[1];
+    assert_eq!(m.get("_type"), Some("_metal"));
+    assert_eq!(
+        m.get("_rough").and_then(|s| s.parse::<f32>().ok()),
+        Some(0.42)
+    );
+    app.material_copy();
+    app.selected = 3;
+    app.material_paste();
+    assert_eq!(app.doc.materials[2].get("_rough"), Some("0.42"));
+    app.material_reset();
+    assert_eq!(
+        app.doc.materials[2].get("_rough"),
+        Some("0.1"),
+        "reset restores Material::new defaults"
+    );
+}
+
+#[test]
+fn voxel_clipboard_copy_paste_cut() {
+    let mut app = VoxIceApp::default();
+    app.apply_edit(0, vec![edit(1, 1, 1, 5), edit(2, 2, 2, 6)]);
+    app.selection = [(1u8, 1u8, 1u8), (2, 2, 2)].into_iter().collect();
+    app.selection_model = 0;
+    app.copy_selection();
+    app.apply_edit(0, vec![edit(1, 1, 1, 0), edit(2, 2, 2, 0)]);
+    assert_eq!(app.doc.models[0].voxel_count(), 0);
+    app.paste_clipboard();
+    assert_eq!(app.doc.models[0].voxel_count(), 2);
+    app.cut_selection();
+    assert_eq!(app.doc.models[0].voxel_count(), 0);
+    assert!(!app.clipboard.is_empty());
+}
+
+#[test]
+fn console_full_and_zero() {
+    let mut app = VoxIceApp::default();
+    app.exec_console("size 2 2 2");
+    assert_eq!(app.doc.models[0].size(), [2, 2, 2]);
+    app.selected = 4;
+    app.exec_console("full");
+    assert_eq!(app.doc.models[0].voxel_count(), 8);
+    app.exec_console("zero");
+    assert_eq!(app.doc.models[0].voxel_count(), 0);
+}
+
+#[test]
+fn palette_note_set_and_undo() {
+    let mut app = VoxIceApp::default();
+    let cmd = Command::SetNote {
+        index: 3,
+        text: "hello".into(),
+    };
+    assert!(vox_core::apply(&mut app.doc, &mut app.journal, &cmd).is_ok());
+    assert_eq!(app.doc.notes.get(3).map(|s| s.as_str()), Some("hello"));
+    assert!(app.journal.undo(&mut app.doc));
+    assert_ne!(app.doc.notes.get(3).map(|s| s.as_str()), Some("hello"));
+}
+
+#[test]
+fn list_vox_files_filters_extensions() {
+    let dir = std::env::temp_dir().join(format!("vox-ice-list-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in ["a.vox", "b.ice", "c.txt", "d.png"] {
+        std::fs::write(dir.join(n), b"x").unwrap();
+    }
+    let mut got = VoxIceApp::list_vox_files(&dir.to_string_lossy());
+    got.sort();
+    let names: Vec<String> = got
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["a.vox".to_string(), "b.ice".to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn new_and_duplicate_project_lifecycle() {
+    let dir = std::env::temp_dir().join(format!("vox-ice-proj-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = VoxIceApp::default();
+    app.apply_edit(0, vec![edit(0, 0, 0, 3)]);
+    let path = dir.join("scene.vox");
+    app.save_to_path(&path);
+    assert!(path.exists());
+    app.apply_edit(0, vec![edit(1, 1, 1, 4)]);
+    app.duplicate_project();
+    let copy = dir.join("scene-copy.vox");
+    assert!(copy.exists(), "duplicate writes -copy file");
+    assert_eq!(app.current_path, Some(copy.clone()));
+    assert_eq!(app.doc.models[0].get(1, 1, 1).unwrap(), 4);
+    app.new_project();
+    assert_eq!(app.doc.models.len(), 1);
+    assert_eq!(app.doc.models[0].voxel_count(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tr_key_translates_and_falls_back() {
+    let mut dict = std::collections::HashMap::new();
+    dict.insert("Brush".to_string(), "Pinsel".to_string());
+    assert_eq!(tr_key(&dict, "Brush"), "Pinsel");
+    assert_eq!(tr_key(&dict, "Untranslated"), "Untranslated");
+    // The shipped dictionary parses cleanly (empty values are
+    // skipped by load_dict, exercising the identity fallback).
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/dict.txt");
+    let shipped = prefs::load_dict(path);
+    assert!(shipped.values().all(|v| !v.is_empty()));
+}

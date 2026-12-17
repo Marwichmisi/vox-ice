@@ -169,9 +169,12 @@ impl eframe::App for VoxIceApp {
                     self.mode = Mode::Render;
                 }
                 ui.separator();
-                ui.label("Path:");
+                ui.label(tr_key(&self.dict, "Path:"));
                 ui.add(egui::TextEdit::singleline(&mut self.path_text).desired_width(320.0));
-                if self.icon_button(ui, 0, &self.tr("Open")).clicked() {
+                if self
+                    .icon_button(ui, 0, &tr_key(&self.dict, "Open"))
+                    .clicked()
+                {
                     let p = PathBuf::from(&self.path_text);
                     if p.is_file() {
                         self.load_from(&p);
@@ -179,20 +182,26 @@ impl eframe::App for VoxIceApp {
                         self.open_dialog();
                     }
                 }
-                if self.icon_button(ui, 1, &self.tr("Save")).clicked() {
+                if self
+                    .icon_button(ui, 1, &tr_key(&self.dict, "Save"))
+                    .clicked()
+                {
                     let p = self
                         .current_path
                         .clone()
                         .unwrap_or_else(|| PathBuf::from(&self.path_text));
                     self.save_to_path(&p);
                 }
-                if self.icon_button(ui, 2, &self.tr("New")).clicked() {
+                if self
+                    .icon_button(ui, 2, &tr_key(&self.dict, "New"))
+                    .clicked()
+                {
                     self.new_project();
                 }
-                if ui.button("Duplicate").clicked() {
+                if ui.button(tr_key(&self.dict, "Duplicate")).clicked() {
                     self.duplicate_project();
                 }
-                if ui.button("Delete File").clicked() {
+                if ui.button(tr_key(&self.dict, "Delete File")).clicked() {
                     match &self.current_path {
                         Some(p) => {
                             let trash = std::path::PathBuf::from(".trash");
@@ -211,12 +220,16 @@ impl eframe::App for VoxIceApp {
                     }
                 }
                 ui.separator();
-                if self.icon_button(ui, 3, &self.tr("Undo")).clicked()
+                if self
+                    .icon_button(ui, 3, &tr_key(&self.dict, "Undo"))
+                    .clicked()
                     && self.journal.undo(&mut self.doc)
                 {
                     self.status = "undo".into();
                 }
-                if self.icon_button(ui, 4, &self.tr("Redo")).clicked()
+                if self
+                    .icon_button(ui, 4, &tr_key(&self.dict, "Redo"))
+                    .clicked()
                     && self.journal.redo(&mut self.doc)
                 {
                     self.status = "redo".into();
@@ -237,7 +250,7 @@ impl eframe::App for VoxIceApp {
         if self.console_visible {
             egui::Panel::bottom("console").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(">");
+                    ui.label(tr_key(&self.dict, ">"));
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.console_text)
                             .desired_width(560.0)

@@ -9,7 +9,7 @@ impl VoxIceApp {
         ui: &mut egui::Ui,
         graph: &vox_core::scene::SceneGraph,
     ) {
-        ui.label("Layers:");
+        ui.label(tr_key(&self.dict, "Layers:"));
         for layer in &graph.layers {
             ui.horizontal(|ui| {
                 let hidden = layer.is_hidden();
@@ -43,13 +43,13 @@ impl VoxIceApp {
             });
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Sort Layers").clicked() {
+            if ui.button(tr_key(&self.dict, "Sort Layers")).clicked() {
                 self.apply_scene_op("sort layers", |g| {
                     vox_core::world::sort_layers_by_name(g);
                     true
                 });
             }
-            if ui.button("Ensure 32 Layers").clicked() {
+            if ui.button(tr_key(&self.dict, "Ensure 32 Layers")).clicked() {
                 self.apply_scene_op("ensure layers", |g| {
                     vox_core::world::ensure_layers(g, 32);
                     true
@@ -57,7 +57,10 @@ impl VoxIceApp {
             }
         });
         ui.horizontal(|ui| {
-            if ui.button("Assign Sel. to Layer").clicked() {
+            if ui
+                .button(tr_key(&self.dict, "Assign Sel. to Layer"))
+                .clicked()
+            {
                 if let Some(id) = self.selected_node {
                     let lid = self.selected_layer;
                     self.apply_scene_op("assign layer", |g| {
@@ -72,7 +75,7 @@ impl VoxIceApp {
                     .desired_width(120.0)
                     .hint_text("layer name"),
             );
-            if ui.button("Rename Layer").clicked() {
+            if ui.button(tr_key(&self.dict, "Rename Layer")).clicked() {
                 let lid = self.selected_layer;
                 let name = self.layer_name_buf.clone();
                 self.apply_scene_op("rename layer", |g| {
@@ -94,7 +97,7 @@ impl VoxIceApp {
                 self.anim_frame = f as usize;
             }
             ui.horizontal(|ui| {
-                if ui.button("Prev").clicked() {
+                if ui.button(tr_key(&self.dict, "Prev")).clicked() {
                     self.anim_frame = self.anim_frame.checked_sub(1).unwrap_or(anims.len() - 1);
                 }
                 if ui
@@ -104,7 +107,7 @@ impl VoxIceApp {
                     self.anim_playing = !self.anim_playing;
                     self.last_anim = None;
                 }
-                if ui.button("Next").clicked() {
+                if ui.button(tr_key(&self.dict, "Next")).clicked() {
                     self.anim_frame = (self.anim_frame + 1) % anims.len();
                 }
                 ui.label(format!("{}/{}", self.anim_frame + 1, anims.len()));
@@ -133,10 +136,10 @@ impl VoxIceApp {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.button("Reverse Frames").clicked() {
+                if ui.button(tr_key(&self.dict, "Reverse Frames")).clicked() {
                     self.apply_scene_op("Reverse Frames", vox_core::world::reverse_animation);
                 }
-                if ui.button("Delete Sel Frames").clicked() {
+                if ui.button(tr_key(&self.dict, "Delete Sel Frames")).clicked() {
                     let mut targets = self.frame_multi.clone();
                     targets.sort_by(|a, b| b.cmp(a));
                     for f in targets {
@@ -161,7 +164,7 @@ impl VoxIceApp {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.button("Add Frame").clicked() {
+                if ui.button(tr_key(&self.dict, "Add Frame")).clicked() {
                     if let Some(&(_, cur_mid)) = anims.get(self.anim_frame) {
                         if let Some(src_model) = self.doc.models.get(cur_mid as usize).cloned() {
                             let size = src_model.size();
@@ -196,14 +199,14 @@ impl VoxIceApp {
                         }
                     }
                 }
-                if ui.button("Replace Frame").clicked() {
+                if ui.button(tr_key(&self.dict, "Replace Frame")).clicked() {
                     if let Some(&(_, cur_mid)) = anims.get(self.anim_frame) {
                         if let Some(src0) = self.doc.models.get(self.selection_model).cloned() {
                             self.apply_replace_model_on(cur_mid as usize, src0, "Replace Frame");
                         }
                     }
                 }
-                if ui.button("Delete Frame").clicked() {
+                if ui.button(tr_key(&self.dict, "Delete Frame")).clicked() {
                     if let Some(&(fr, mid)) = anims.get(self.anim_frame) {
                         let _ = vox_core::apply(
                             &mut self.doc,
@@ -222,7 +225,7 @@ impl VoxIceApp {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                        if ui.button("Move Frame Left").clicked() && self.anim_frame > 0 {
+                        if ui.button(tr_key(&self.dict, "Move Frame Left")).clicked() && self.anim_frame > 0 {
                             let (cur_fr, prev_fr) =
                                 (anims[self.anim_frame].0, anims[self.anim_frame - 1].0);
                             let mut moved = false;
@@ -234,7 +237,7 @@ impl VoxIceApp {
                                 self.anim_frame -= 1;
                             }
                         }
-                        if ui.button("Move Frame Right").clicked()
+                        if ui.button(tr_key(&self.dict, "Move Frame Right")).clicked()
                             && self.anim_frame + 1 < anims.len()
                         {
                             let (cur_fr, next_fr) =
@@ -260,7 +263,10 @@ impl VoxIceApp {
                     });
             ui.horizontal_wrapped(|ui| {
                 let mut use_range = self.anim_range.is_some();
-                if ui.checkbox(&mut use_range, "Range").changed() {
+                if ui
+                    .checkbox(&mut use_range, tr_key(&self.dict, "Range"))
+                    .changed()
+                {
                     self.anim_range = if use_range {
                         Some((0, anims.len() - 1))
                     } else {
@@ -299,14 +305,14 @@ impl VoxIceApp {
             });
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Pack Animation").clicked() {
+            if ui.button(tr_key(&self.dict, "Pack Animation")).clicked() {
                 let n = self.doc.models.len() as i32;
                 self.apply_scene_op("Pack Animation", |g| {
                     *g = vox_core::world::pack_animation(n, [0, 0, 0]);
                     true
                 });
             }
-            if ui.button("Unpack Animation").clicked() {
+            if ui.button(tr_key(&self.dict, "Unpack Animation")).clicked() {
                 self.apply_scene_op("Unpack Animation", |g| {
                     let u = vox_core::world::unpack_animation(g);
                     *g = u;
