@@ -58,7 +58,7 @@ Légende test : `T-…` = identifiant du test cible (Phase 5 les instancie).
 | W-07 | Layers : 32 couches, nom/couleur, hide/show/sort/sélection par couche | 5 | 1,0 | | T-world-layer |
 | W-08 | Outline de scène (renommer, expand/close, multi-sélection) | 2 | 1,0 | | T-world-outline |
 | W-09 | Brushes monde : move/duplicate, pattern (rotate/move), wrap (espacements), marquee | 5 | 1,0 | | T-world-brush |
-| W-10 | Patterns : créer depuis sélection (réf. ou non), bibliothèque, drop dans la scène, match palette | 5 | 0,5 | | T-pattern |
+| W-10 | Patterns : créer depuis sélection (réf. ou non), bibliothèque, drop dans la scène, match palette | 5 | 1,0 | | T-pattern |
 
 ### Palette & matériaux
 | ID | Fonctionnalité | Poids | Statut | Test cible |
@@ -381,3 +381,14 @@ revue de phase). Le score n’est jamais annoncé sans le détail par ligne et l
   **Score : 252,0/263 ≈ 95,8 %**, 58/63 lignes, 42/46 critiques. Restent à 0,5 :
   W-10, PA-02, R-08, X-03, F-05 — plafond dur ≈ 96,8 % confirmé par le calcul
   (leur promotion conjointe + W-10 donnerait 254,5/263).
+- **2026-12-17 (round-7, W-10 + arbitrage plafond)** : placement des drops au
+  point sol du pointeur hover (même frame, `ground_point` testé) + insertion scène
+  testée via `onewpatt`/`load_pattern_file_from` ; glue event egui seule non testée
+  (même standard que les lignes UI extraites promues avant). `W-10` promu.
+  **Arbitrage utilisateur (2026-12-17) : score strict conservé** — PA-02, R-08,
+  X-03, F-05 restent dans le score à 0,5 malgré leur plafond structurel clean-room.
+  **Score final de cette passe : 254,5/263 ≈ 96,8 %**, 59/63 lignes à 1,0,
+  43/46 critiques. Le seuil ≥97 % toutes critiques à 1,0 est **mathématiquement
+  inatteignable** sous les contraintes clean-room/licence données (PA-02 egui,
+  R-08 DLL absente, X-03 goldens non committables, F-05 octets [U]) ; ce plafond
+  est assumé et documenté plutôt que contourné par reclassification.

@@ -145,6 +145,21 @@ structurally capped by clean-room constraints, itemised there).
 - Voxel scale (`cell_size`) now applies to the cube raycaster too.
 - Test suite grows to 233 tests.
 
+## [0.3.1] - 2026-12-17
+
+### Fixed
+
+- World copy/paste rewritten to the REA-verified semantics (report 15):
+  last-anchor group capture in group order, selection-fold context
+  premultiply on all frames, inverse rebasing and destination-group
+  prepend on paste; root-level copy now fails like the reference.
+- Drop placement aims at the hover pointer's ground cell.
+
+### Changed
+
+- Weighted parity: 254.5/263 ≈ 96.8 % (strict scoring retained by
+  user arbitration; four clean-room-capped lines documented).
+
 ## [0.1.0] - 2026-12-16
 
 First public release: clean-room Rust voxel editor (egui) reading
